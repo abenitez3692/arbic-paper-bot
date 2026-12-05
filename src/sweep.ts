@@ -67,7 +67,7 @@ const EXITS: Record<string, number>[] = [
 const EXIT_KEYS = ["partialPct", "partialR", "trailAtr"];
 
 /** Bump when the grid changes, so a new grid runs at the next check instead of waiting 6 hours. */
-export const SWEEP_GRID = "2";
+export const SWEEP_GRID = "3";
 
 export function sweepDue(state: BotState, now: number): boolean {
   if (!state.jobs.sweep || state.jobs.sweepGrid !== SWEEP_GRID) return true;
@@ -139,7 +139,12 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
       const { row, why } = pickBest(rows);
       const promoted = !row.current;
       if (promoted) promote(state, cfg, rows.find((r) => r.current)!, row, why, now);
-      report.accounts.push({ accountId: g.accountId, rows: rows.sort((a, b) => total(b) - total(a)), chosen: row.label, promoted, why });
+      let note = why;
+      if (row.fresh && row.recent.netPnl > 0 && row.fresh.netPnl > 0) {
+        const lifted = liftCryptoStreaks(state, cfg);
+        if (lifted.length) note += ` The 3-losses-in-a-row pause ended early for ${lifted.join(", ")}: the live rules just re-proved themselves on both windows.`;
+      }
+      report.accounts.push({ accountId: g.accountId, rows: rows.sort((a, b) => total(b) - total(a)), chosen: row.label, promoted, why: note });
     }),
   );
   report.note =
@@ -185,6 +190,26 @@ function promote(state: BotState, cfg: AccountConfig, before: SweepRow, after: S
   if (state.paramHistory.length > 1000) state.paramHistory.splice(0, state.paramHistory.length - 1000);
   // The 30-day test on the dashboard should show the new settings: re-run it at the next check.
   if (state.backtest) delete state.backtest[cfg.id];
+
+}
+
+/**
+ * A "3 losses in a row" pause is a cool-off. When the sweep has just re-checked the live crypto rules and they
+ * made money after fees on both windows, the cool-off ends at that point instead of at midnight.
+ * Only crypto losing streaks are lifted; the daily loss stop is never lifted.
+ */
+function liftCryptoStreaks(state: BotState, cfg: AccountConfig): string[] {
+  const lifted: string[] = [];
+  const users = cfg.id === "crypto-fast" ? ACCOUNTS.filter((c) => c.id === cfg.id || c.market !== "crypto") : [cfg];
+  for (const u of users) {
+    const a = state.live[u.id];
+    if (!a?.haltedReason?.startsWith("lossStreak") || a.consecutiveLosses <= 0) continue;
+    if (!a.trades.slice(-a.consecutiveLosses).every((t) => t.market === "crypto")) continue;
+    a.haltedReason = null;
+    a.consecutiveLosses = 0;
+    lifted.push(u.name);
+  }
+  return lifted;
 }
 
 function pick(p: Record<string, number>, keys: string[]): Record<string, number> {
