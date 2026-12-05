@@ -16,6 +16,8 @@ const COMMON_RISK = [
   "Every account is paper money only. No order is ever sent anywhere.",
   "No borrowing to trade bigger: total positions can never be worth more than the account.",
   "Shorts set aside cash equal to the position and pay a daily borrow fee, like a real broker.",
+  "Trades get smaller when prices swing harder than usual (down to half size), and after a 10% drop from the account's high (half size) or a 20% drop (quarter size). Options skip the drop brake.",
+  "No new trades while price drifts sideways, on inflation-report days from 8:00 to 10:30 AM, or on Fed decision days from 1:00 to 4:30 PM New York time.",
 ];
 
 const DAILY_STOP = "If the account is down {dailyLossPct}% on the day, or loses {maxConsecLosses} trades in a row, it stops opening trades until the next day.";
@@ -56,7 +58,7 @@ export const RULES: RuleSheet[] = [
       "Short: close below the lowest low of the last {channel} bars, below the rolling VWAP.",
     ],
     exits: ["Stop: {stopAtr} ATR from entry, then trails the {exitChannel}-bar low (longs) or high (shorts).", "Stops are also checked on every live Coinbase price."],
-    risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", ...COMMON_RISK],
+    risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
     approximated: ["Shorts are paper only: Robinhood Crypto can't short."],
     sources: ["Channel breakouts: Richard Donchian; the Turtle rules in Curtis Faith, 'Way of the Turtle', 2007.", "Rolling VWAP as trend filter: Brian Shannon, 2023."],
   },
@@ -89,7 +91,7 @@ export const RULES: RuleSheet[] = [
       "Each position uses {positionPct}% of the account. At most {maxOpen} open.",
     ],
     exits: ["Sell when price closes back across its 5-day average.", "Stop {stopAtr} ATR from entry, checked live every 15 seconds in market hours.", "Time stop after {maxHoldDays} trading days."],
-    risk: [...COMMON_RISK],
+    risk: [DAILY_STOP, "Stocks Swing skips Fed decision days and inflation-report days entirely.", ...COMMON_RISK],
     approximated: ["Shorts are paper only: Robinhood needs $2,000 in margin to short."],
     sources: ["RSI(2) pullbacks: Larry Connors & Cesar Alvarez, 'Short Term Trading Strategies That Work', 2008.", "50/200-day trend filter: widely used long-term trend test."],
   },
@@ -103,7 +105,7 @@ export const RULES: RuleSheet[] = [
       "Contract: {minDte} to {maxDte} days out, delta {minDelta} to {maxDelta}, costs at most {maxPremiumPct}% of the account, tight spread, real open interest.",
     ],
     exits: ["Take profit at +{takeProfitPct}%, stop at -{stopLossPct}%.", "Sell with {exitDte} days left, before time decay speeds up.", "Sell if the daily trend flips."],
-    risk: ["Only buys calls and puts, so the most it can lose is what it paid.", "One contract at a time.", ...COMMON_RISK],
+    risk: ["Only buys calls and puts, so the most it can lose is what it paid.", "One contract at a time.", DAILY_STOP, ...COMMON_RISK],
     approximated: [
       "Live prices come from Cboe's free feed, which is 15 minutes delayed.",
       "Backtest option prices are MODELED (Black-Scholes from realized volatility plus a 5% spread), because free historical option quotes don't exist.",
