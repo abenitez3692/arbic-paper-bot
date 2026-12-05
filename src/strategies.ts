@@ -296,7 +296,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       if (long ? rs < p.rsiLongMin! || rs > p.rsiLongMax! : rs < p.rsiShortMin! || rs > p.rsiShortMax!) fails.push("rsiBand");
       // Market-mood filter: sit out choppy markets and big news events.
       const er = efficiencyRatio(s, i);
-      if (Number.isFinite(er) && er < CHOP_MIN_ER) fails.push("choppy");
+      if (Number.isFinite(er) && er < (p.chopMinEr ?? CHOP_MIN_ER)) fails.push("choppy");
       const news = newsEvent(t);
       if (news) fails.push("newsEvent");
       // High-selectivity test: only take trades where every signal agrees strongly.
@@ -464,7 +464,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
       if (mb.bias === (long ? "short" : "long")) fails.push("marketAgainst");
       if (isStock && Number.isFinite(movePct) && (long ? movePct <= 0 : movePct >= 0)) fails.push("againstDaysMove");
       const er = efficiencyRatio(s, i);
-      if (Number.isFinite(er) && er < CHOP_MIN_ER) fails.push("choppy");
+      if (Number.isFinite(er) && er < (p.chopMinEr ?? CHOP_MIN_ER)) fails.push("choppy");
       const news = newsEvent(t);
       if (news) fails.push("newsEvent");
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);

@@ -291,6 +291,19 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
         const bt = state.backtest?.[c.id];
         return { id: c.id, lastCheck: lc ?? null, backtestTrades30d: bt ? bt.trades.length : null };
       }),
+      sweep: state.sweep
+        ? {
+            ranAt: state.sweep.ranAt,
+            note: state.sweep.note,
+            accounts: state.sweep.accounts.map((x) => ({
+              accountId: x.accountId,
+              chosen: x.chosen,
+              promoted: x.promoted,
+              why: x.why,
+              rows: x.rows.map((r) => ({ label: r.label, current: r.current, trades30d: r.recent.trades, winRate30d: r.recent.winRate, net30d: r.recent.netPnl, tradesFresh: r.fresh?.trades ?? null, netFresh: r.fresh?.netPnl ?? null })),
+            })),
+          }
+        : null,
     });
   }
 
@@ -357,6 +370,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       quickVsControl: quickVsControl(state),
       params: state.params,
       paramHistory: [...state.paramHistory].reverse(),
+      sweep: state.sweep ?? null,
       requestLog: state.requestLog,
       health: { ...h, uptimeMs: now - h.startedAt, ...backend.runtime(state) },
       rules: RULES,

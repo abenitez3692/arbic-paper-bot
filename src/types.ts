@@ -223,6 +223,8 @@ export interface BotState {
   shadowHoldout?: Record<string, AccountState> | null;
   params: Record<string, Record<string, number>>;
   paramHistory: ParamChange[];
+  /** Latest crypto tuning sweep (every 6 hours): every version tested and which one went live. */
+  sweep?: import("./sweep.ts").SweepReport | null;
   health: Health;
   /** Last New York date each daily job ran, so a restart never runs a job twice. */
   jobs: Record<string, string>;

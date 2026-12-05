@@ -667,6 +667,14 @@ function drawChart() {
   $("hit").onmouseleave = () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); };
 }
 
+function sweepHtml(sw) {
+  if (!sw) return `<h2>Crypto tuning</h2><div class="empty">The first tuning run starts at the next check. It repeats every 6 hours.</div>`;
+  const names = { "crypto-fast": "Crypto Fast", "crypto-momentum": "Crypto Momentum" };
+  return `<h2>Crypto tuning (every 6 hours) · last ran ${when(sw.ranAt)}</h2><p class="muted">${esc(sw.note)}</p>` +
+    sw.accounts.map((a) => `<div style="margin:8px 0"><b>${esc(names[a.accountId] ?? a.accountId)}</b>: ${a.promoted ? '<span class="pos">New settings went live</span>' : '<span class="muted">Kept current settings</span>'}<div class="muted">${esc(a.why)}</div></div>
+      <div class="tablewrap"><table><thead><tr><th>Version</th><th class="num">Trades (30 days)</th><th class="num">Win rate</th><th class="num">After fees (30 days)</th><th class="num">Trades (30 days before)</th><th class="num">After fees (30 days before)</th></tr></thead><tbody>${
+      a.rows.map((r) => `<tr${r.label === a.chosen ? ' style="font-weight:600"' : ""}><td>${esc(r.label)}${r.current ? ' <span class="muted">(was live)</span>' : ""}${r.label === a.chosen ? ' <span class="pos">← live now</span>' : ""}</td><td class="num">${r.recent.trades}</td><td class="num">${r.recent.winRate}%</td><td class="num">${signed(r.recent.netPnl)}</td><td class="num">${r.fresh ? r.fresh.trades : ""}</td><td class="num">${r.fresh ? signed(r.fresh.netPnl) : ""}</td></tr>`).join("")}</tbody></table></div>`).join("");
+}
 function readingsHtml(r) {
   if (!r) return "";
   return `<div class="kv">${Object.entries(r).map(([k,v]) => `<div><b>${esc(k)}</b><span>${esc(typeof v === "number" ? px(v) : v)}</span></div>`).join("")}</div>`;
@@ -750,6 +758,8 @@ function renderView() {
   } else if (tab === "learning") {
     const hist = data.paramHistory;
     v.innerHTML = `<div class="filters"><button class="btn ghost" id="run-learn">Run learning now</button><span class="muted">Runs by itself every weekday after 4:30 PM ET. A button press is picked up at the next check. ${data.health.learningRunning ? "Running now…" : ""}</span></div>
+      ${sweepHtml(data.sweep)}
+      <h2 style="margin-top:14px">Change log</h2>
       <p class="muted">Each day it tests small one-step changes. A change is kept only if it beats the current settings on the tuning days AND on later test days it never saw, with enough trades and no deeper drawdown. Safety settings (risk per trade, daily loss stop, position caps) are locked.</p>
       ${hist.length ? `<div class="tablewrap"><table><thead><tr><th>When</th><th>Account</th><th>Change</th><th>Kept?</th><th class="num">Tune score before → after</th><th class="num">Test score before → after</th><th class="num">Test trades</th><th class="num">Test P&amp;L before → after</th></tr></thead><tbody>${
         hist.map((c, i) => `<tr class="click" data-id="l${i}"><td>${when(c.time)}</td><td>${esc(c.accountId)}</td><td>${Object.entries(c.changed).map(([k,x]) => `${esc(k)} ${x.from} → ${x.to}`).join(", ")}</td><td>${c.adopted ? `<span class="pos">Kept (v${c.version})</span>` : '<span class="muted">Rejected</span>'}</td><td class="num">${c.tuneBefore.score} → ${c.tuneAfter.score}</td><td class="num">${c.validateBefore.score} → ${c.validateAfter.score}</td><td class="num">${c.validateBefore.trades} → ${c.validateAfter.trades}</td><td class="num">${signed(c.validateBefore.netPnl)} → ${signed(c.validateAfter.netPnl)}</td></tr>${

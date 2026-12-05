@@ -6,6 +6,7 @@ import { BlobStorage } from "../../src/blob-storage.ts";
 import { workerKey, withLock } from "../../src/netlify-shared.ts";
 import { loadState, saveState, dailyBackup } from "../../src/store.ts";
 import { tick, dueJobs, runBacktest, runLearning, applyRequests, recordError, logRequest } from "../../src/core.ts";
+import { runSweep, sweepDue } from "../../src/sweep.ts";
 import { dayKey } from "../../src/time.ts";
 import { collectCharts, saveCharts } from "../../src/charts.ts";
 import type { StepContext } from "../../src/strategies.ts";
@@ -29,8 +30,20 @@ export default async (req: Request) => {
     await saveCharts(storage, collectCharts(ctxs, now)).catch((e) => recordError(state, "charts", e));
     await dailyBackup(storage, state, dayKey(now)).catch((e) => recordError(state, "backup", e));
 
+    // Self-improvement: every 6 hours, test looser and tighter crypto rules and promote what wins on unseen weeks.
+    // It gets its own run; the 30-day test then follows at the next check.
+    let swept = false;
+    if (sweepDue(state, now)) {
+      swept = true;
+      try {
+        await runSweep(state, Date.now(), (id) => state.live[id]?.paramsVersion ?? 1);
+      } catch (e) {
+        recordError(state, "tuning sweep", e);
+      }
+      await saveState(storage, state);
+    }
     const due = dueJobs(state, now);
-    if (due.backtest || asked.backtest) {
+    if (!swept && (due.backtest || asked.backtest)) {
       try {
         await runBacktest(state, Date.now());
         if (asked.backtest) logRequest(state, "backtest", true, "Backtest re-run finished.");
@@ -39,7 +52,7 @@ export default async (req: Request) => {
       }
       await saveState(storage, state);
     }
-    if (due.learn || asked.learn) {
+    if (!swept && (due.learn || asked.learn)) {
       try {
         const log = await runLearning(state, Date.now());
         if (asked.learn) logRequest(state, "learn", true, log.join(" ").slice(0, 400));

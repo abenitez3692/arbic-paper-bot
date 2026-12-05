@@ -249,7 +249,7 @@ export const DEFAULT_PARAMS: Record<StrategyKind, Record<string, number>> = {
 
 export const BOUNDS: Record<string, [min: number, max: number, step: number]> = {
   vwapTouchAtr: [0.15, 0.8, 0.05],
-  minRelVol: [0.8, 2.0, 0.1],
+  minRelVol: [0.3, 2.0, 0.1],
   rsiLongMin: [40, 60, 2],
   rsiLongMax: [65, 85, 2],
   rsiShortMin: [15, 35, 2],
@@ -263,7 +263,8 @@ export const BOUNDS: Record<string, [min: number, max: number, step: number]> = 
   exitChannel: [5, 20, 1],
   takeProfitPct: [0.2, 1.5, 0.1],
   breakoutBars: [6, 36, 2],
-  spikeRelVol: [1.5, 4.0, 0.25],
+  spikeRelVol: [1.0, 4.0, 0.25],
+  chopMinEr: [0, 0.2, 0.02], // trend filter: below this efficiency the market counts as choppy
   maxExtAtr: [1.5, 5.0, 0.5],
   stopLossPct: [0.2, 0.6, 0.05],
 };

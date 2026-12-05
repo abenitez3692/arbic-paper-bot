@@ -12,6 +12,7 @@ import { collectCharts, saveCharts } from "./charts.ts";
 import { closePosition, markPrice, equity } from "./engine.ts";
 import { snapshot, type StepContext } from "./strategies.ts";
 import { tick, dueJobs, runBacktest, runLearning, recordError, applyWithdraw, applyRequests, shiftConfig } from "./core.ts";
+import { runSweep, sweepDue } from "./sweep.ts";
 import { yahooQuote } from "./data.ts";
 import { dayKey, inRegularSession, MIN } from "./time.ts";
 import { indexAt } from "./series.ts";
@@ -89,7 +90,13 @@ export class Bot {
       await saveCharts(this.storage, collectCharts(this.lastCtx.values(), now)).catch((e) => recordError(this.state, "charts", e));
       await dailyBackup(this.storage, this.state, dayKey(now)).catch((e) => recordError(this.state, "backup", e));
       const due = dueJobs(this.state, now);
-      if (due.backtest || asked.backtest) void this.runBacktest();
+      if (sweepDue(this.state, now) && !this.backtestRunning) {
+        this.backtestRunning = true;
+        void runSweep(this.state, Date.now(), (id) => this.state.live[id]?.paramsVersion ?? 1)
+          .then(() => saveState(this.storage, this.state))
+          .catch((e) => recordError(this.state, "tuning sweep", e))
+          .finally(() => (this.backtestRunning = false));
+      } else if (due.backtest || asked.backtest) void this.runBacktest();
       if (due.learn || asked.learn) void this.runLearning();
     } catch (e) {
       recordError(this.state, "check", e);
