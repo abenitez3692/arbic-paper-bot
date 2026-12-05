@@ -4,7 +4,7 @@ import type { AccountConfig } from "./config.ts";
 import type { AccountState, MissedSignal, OptionContractRef, Position, Readings, Side } from "./types.ts";
 import type { OptionChain } from "./data.ts";
 import { type Series, indexAt, ok } from "./series.ts";
-import { closePosition, equity, buyingPower, markPrice, openPosition, priceKey, rollDay, accrueBorrow, recordEquity } from "./engine.ts";
+import { closePartial, closePosition, equity, buyingPower, markPrice, openPosition, priceKey, rollDay, accrueBorrow, recordEquity } from "./engine.ts";
 import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_OPEN, MIN, REG_OPEN, REG_CLOSE } from "./time.ts";
 import { round } from "./indicators.ts";
 import { stepEnsemble } from "./lab.ts";
@@ -112,6 +112,36 @@ export function exitIfHit(cfg: AccountConfig, a: AccountState, pos: Position, s:
     return true;
   }
   return false;
+}
+
+/**
+ * Pro-style exits on top of the stop and target: sell part of the position at the first profit level
+ * (p.partialPct at p.partialR times the risk), and once the trade is at breakeven, trail the stop
+ * p.trailAtr ATRs behind the best price so a big move pays more than the fixed target allows to lose back.
+ * Returns true if the whole position is gone.
+ */
+export function scaleOutAndTrail(cfg: AccountConfig, a: AccountState, pos: Position, s: Series, i: number, t: number, version: number, p: Record<string, number | undefined>): boolean {
+  const b = s.candles[i]!;
+  const long = pos.side === "long";
+  const r = pos.initialRisk;
+  const partialPct = p.partialPct ?? 0;
+  if (partialPct > 0 && !pos.partialTaken && r > 0) {
+    const level = long ? pos.entryPrice + (p.partialR ?? 1) * r : pos.entryPrice - (p.partialR ?? 1) * r;
+    const through = pos.market === "option" ? 0 : cfg.fees.spreadPct ?? 0;
+    if (long ? b.h >= level * (1 + through) : b.l <= level * (1 - through)) {
+      pos.partialTaken = true;
+      closePartial(cfg, a, pos, partialPct, level, "limit", t, `Partial take-profit: sold ${Math.round(partialPct * 100)}% at ${fmt(level)} (+${p.partialR ?? 1}R); stop moved to breakeven on the rest`, snapshot(s, i), version);
+      pos.breakevenArmed = true;
+      pos.stop = long ? Math.max(pos.stop, pos.entryPrice) : Math.min(pos.stop, pos.entryPrice);
+    }
+  }
+  const trail = p.trailAtr ?? 0;
+  const at = s.atr14[i]!;
+  if (trail > 0 && pos.breakevenArmed && Number.isFinite(at) && at > 0) {
+    const lvl = long ? pos.bestPrice - trail * at : pos.bestPrice + trail * at;
+    pos.stop = long ? Math.max(pos.stop, lvl) : Math.min(pos.stop, lvl);
+  }
+  return !a.positions.includes(pos);
 }
 
 export function snapshot(s: Series, i: number): Readings {
@@ -242,6 +272,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       pos.breakevenArmed = true;
       pos.stop = pos.entryPrice; // +1R reached: the trade can no longer lose (before fees)
     }
+    if (scaleOutAndTrail(cfg, a, pos, s, i, t, version, p)) continue;
     const c = b.c, v = s.vwap[i]!, e9 = s.ema9[i]!, e20 = s.ema20[i]!;
     const momentumGone = long ? c < v || e9 < e20 : c > v || e9 > e20;
     if (pos.breakevenArmed && momentumGone) {
@@ -413,6 +444,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
       pos.breakevenArmed = true;
       pos.stop = pos.entryPrice;
     }
+    if (scaleOutAndTrail(cfg, a, pos, s, i, t, version, p)) continue;
     const c = b.c, e9 = s.ema9[i]!;
     if (pos.breakevenArmed && Number.isFinite(e9) && (long ? c < e9 : c > e9)) {
       closePosition(cfg, a, pos, c, "market", t, `Momentum faded: closed back ${long ? "below" : "above"} the 9 EMA`, snapshot(s, i), version);

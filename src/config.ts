@@ -113,7 +113,7 @@ export const ACCOUNTS: AccountConfig[] = [
     name: "Crypto Fast (VWAP intraday)",
     market: "crypto",
     strategy: "vwap_intraday",
-    universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD"],
+    universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD", "LTC-USD", "BCH-USD", "DOT-USD", "UNI-USD", "AAVE-USD", "SHIB-USD", "PEPE-USD"], // every one also trades on Alpaca (Alpaca support page, March 2026)
     startingBalance: 100,
     fees: ALPACA_CRYPTO,
     allowShort: true,
@@ -125,7 +125,7 @@ export const ACCOUNTS: AccountConfig[] = [
     name: "Crypto Momentum (volume-spike breakouts)",
     market: "crypto",
     strategy: "momentum_intraday",
-    universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD"],
+    universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD", "LTC-USD", "BCH-USD", "DOT-USD", "UNI-USD", "AAVE-USD", "SHIB-USD", "PEPE-USD"],
     startingBalance: 100,
     fees: ALPACA_CRYPTO,
     allowShort: true,

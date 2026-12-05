@@ -59,6 +59,13 @@ const GRIDS: GridDef[] = [
   { accountId: "crypto-momentum", volKey: "spikeRelVol", vol: [1.0, 1.3, 1.6, 2.0, 2.5], chop: [0, 0.06, 0.12] },
 ];
 
+/** Exit styles tested: the plain stop and target, and scale-out (half off at +1R, the rest trailed 1.5 ATR behind the best price). */
+const EXITS: Record<string, number>[] = [
+  { partialPct: 0, partialR: 1, trailAtr: 0 },
+  { partialPct: 0.5, partialR: 1, trailAtr: 1.5 },
+];
+const EXIT_KEYS = ["partialPct", "partialR", "trailAtr"];
+
 export function sweepDue(state: BotState, now: number): boolean {
   if (!state.jobs.sweep) return true;
   const last = Number(state.jobs.sweep);
@@ -104,14 +111,15 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
         notes.push(`${g.accountId}: prices unavailable (${e instanceof Error ? e.message : String(e)})`);
         return;
       }
-      const curr = { ...base, chopMinEr: base.chopMinEr ?? CHOP_MIN_ER };
-      const keys = [g.volKey, "chopMinEr"];
+      const curr = { ...base, chopMinEr: base.chopMinEr ?? CHOP_MIN_ER, partialPct: base.partialPct ?? 0, partialR: base.partialR ?? 1, trailAtr: base.trailAtr ?? 0 };
+      const keys = [g.volKey, "chopMinEr", ...EXIT_KEYS];
       const variants: { label: string; params: Record<string, number>; current: boolean }[] = [{ label: label(g, curr), params: curr, current: true }];
-      for (const v of g.vol)
-        for (const c of g.chop) {
-          const p = { ...curr, [g.volKey]: v, chopMinEr: c };
-          if (!sameParams(p, curr, keys)) variants.push({ label: label(g, p), params: p, current: false });
-        }
+      for (const ex of EXITS)
+        for (const v of g.vol)
+          for (const c of g.chop) {
+            const p = { ...curr, [g.volKey]: v, chopMinEr: c, ...ex };
+            if (!sameParams(p, curr, keys)) variants.push({ label: label(g, p), params: p, current: false });
+          }
       const rows: SweepRow[] = [];
       for (const v of variants) {
         if (Date.now() - started > TIME_BUDGET_MS) {
@@ -131,7 +139,7 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
     }),
   );
   report.note =
-    "Every 6 hours: each crypto rule set is replayed in looser and tighter versions on the same real prices with Alpaca fees. " +
+    "Every 6 hours: each crypto rule set is replayed in looser and tighter versions, with fixed exits and with scale-out exits, on the same real prices with Alpaca fees. " +
     "A version goes live only if it makes money on the last 30 days AND on the 30 days before (which it was never picked on), and beats the current settings on both combined." +
     (notes.length ? ` Notes: ${notes.join("; ")}.` : "");
   state.sweep = report;
@@ -141,15 +149,16 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
 function label(g: GridDef, p: Record<string, number>): string {
   const vol = `volume ≥ ${p[g.volKey]}x average`;
   const chop = p.chopMinEr ? `trend filter ${p.chopMinEr}` : "no trend filter";
-  return `${vol}, ${chop}`;
+  const exit = p.partialPct ? `take ${Math.round(p.partialPct * 100)}% at +${p.partialR}R then trail ${p.trailAtr} ATR` : "fixed stop and target";
+  return `${vol}, ${chop}, ${exit}`;
 }
 
 function promote(state: BotState, cfg: AccountConfig, before: SweepRow, after: SweepRow, why: string, now: number): void {
   const prev = state.params[cfg.id]!;
-  const next = { ...prev, ...pick(after.params, ["minRelVol", "spikeRelVol", "chopMinEr"]) };
+  const next = { ...prev, ...pick(after.params, ["minRelVol", "spikeRelVol", "chopMinEr", ...EXIT_KEYS]) };
   const changed: Record<string, { from: number; to: number }> = {};
   for (const k of Object.keys(next)) {
-    const from = prev[k] ?? (k === "chopMinEr" ? CHOP_MIN_ER : Number.NaN);
+    const from = prev[k] ?? (k === "chopMinEr" ? CHOP_MIN_ER : k === "partialR" ? 1 : 0);
     if (from !== next[k]) changed[k] = { from: round(from, 4), to: round(next[k]!, 4) };
   }
   if (!Object.keys(changed).length) return;

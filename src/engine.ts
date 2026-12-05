@@ -177,6 +177,33 @@ export function accrueBorrow(cfg: AccountConfig, a: AccountState, now: number): 
   }
 }
 
+/**
+ * Sells part of a position (a scale-out take-profit). The sold part is recorded as its own trade with its
+ * share of the entry fees; the rest stays open with the same stop and target.
+ */
+export function closePartial(
+  cfg: AccountConfig,
+  a: AccountState,
+  p: Position,
+  fraction: number,
+  rawPrice: number,
+  style: "limit" | "market",
+  time: number,
+  reason: string,
+  readings: Readings,
+  paramsVersion: number,
+): Trade | null {
+  const q = p.qty * fraction;
+  if (!(q > 0) || q >= p.qty) return null;
+  const part: Position = { ...p, id: `${p.id}-part`, qty: q, feesPaid: p.feesPaid * fraction, borrowPaid: p.borrowPaid * fraction };
+  a.positions.push(part);
+  const trade = closePosition(cfg, a, part, rawPrice, style, time, reason, readings, paramsVersion);
+  p.qty -= q;
+  p.feesPaid -= part.feesPaid;
+  p.borrowPaid -= part.borrowPaid;
+  return trade;
+}
+
 export function closePosition(
   cfg: AccountConfig,
   a: AccountState,

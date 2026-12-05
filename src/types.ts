@@ -45,6 +45,8 @@ export interface Position {
   borrowPaid: number;
   lastBorrowAccrual: number;
   breakevenArmed: boolean;
+  /** Part of the position already sold at the first profit level (scale-out). */
+  partialTaken?: boolean;
   bestPrice: number; // most favourable price seen (for max favourable excursion)
   worstPrice: number;
   option?: OptionContractRef;
