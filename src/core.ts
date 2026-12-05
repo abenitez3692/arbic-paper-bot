@@ -74,7 +74,7 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
   const times = stepTimes(ctx, last, now);
   ctx.diag = newDiag();
   for (const t of times) await stepAt(cfg, a, params, ctx, t, version(state, cfg.id));
-  if (times.length) a.lastProcessed["_"] = times[times.length - 1]!;
+  a.lastProcessed["_"] = times.length ? times[times.length - 1]! : last;
   a.lastCheck = finishDiag(ctx.diag, now, "own", cfg.universe.length - failed.length, cfg.universe.length, times.length);
   delete ctx.diag;
   // Latest prices (including the bar still forming) for an up-to-date balance.
@@ -187,7 +187,9 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
     a.lastProcessed[SHIFT_KEY] = now; // nothing to do; keep the cursor current for the next closed window
     return;
   }
-  let last = a.lastProcessed[SHIFT_KEY] ?? now;
+  // No cursor yet (the account started inside a crypto window): start one check back instead of at "now",
+  // which found no bars and never moved the cursor, so these accounts never traded crypto.
+  let last = a.lastProcessed[SHIFT_KEY] ?? now - 15 * MIN;
   if (now - last > MAX_CATCHUP_MS) last = now - MAX_CATCHUP_MS;
   const base = ACCOUNTS.find((c) => c.id === "crypto-fast")!;
   const scfg = shiftConfig(cfg);
@@ -211,7 +213,7 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
       closePosition(scfg, a, pos, sr.close[i]!, "market", t, cfg.market === "option" ? "Switching back: the options market opens at 9:30 AM New York, so the crypto trade was closed." : "Switching back: the stock market reopens, so the crypto trade was closed.", snapshot(sr, i), v);
     }
   }
-  if (times.length) a.lastProcessed[SHIFT_KEY] = times[times.length - 1]!;
+  a.lastProcessed[SHIFT_KEY] = times.length ? times[times.length - 1]! : last;
   if (inWindow(now)) a.lastCheck = finishDiag(ctx.diag, now, "crypto shift", base.universe.length - failed.length, base.universe.length, times.length);
   delete ctx.diag;
   for (const pos of a.positions) {
