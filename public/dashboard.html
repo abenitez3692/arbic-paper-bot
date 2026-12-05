@@ -293,6 +293,7 @@ function render() {
   const bt = $("bt-note");
   if (!live) { bt.style.display = "block"; bt.textContent = data.backtestMeta ? `${data.backtestMeta.note} Ran ${when(data.backtestMeta.ranAt)}; covers ${when(data.backtestMeta.from)} to ${when(data.backtestMeta.to)}.` : "The 30-day test hasn't run yet. It runs by itself right after the first live check."; }
   else if (!h.lastTickAt) { bt.style.display = "block"; bt.textContent = "Just switched on. The first price check lands within " + data.checkEveryMinutes + " minutes, then numbers start moving."; }
+  else if (data.practice && data.practice.on) { bt.style.display = "block"; bt.textContent = `Practice mode is on for ${data.practice.account} until ${when(Date.parse(data.practice.until))}: loosest settings, no losing-streak pause (the daily loss limit stays on), and a few practice trades opened on your request. Each one says "Practice mode" in its reason. Paper money only.`; }
   else { bt.style.display = "none"; }
   const cn = $("check-note");
   if (live && h.lastTickAt) { cn.style.display = "block"; cn.innerHTML = `<div class="cn-h">Last check: what the bot saw</div>` + accts.map(checkLine).join(""); }

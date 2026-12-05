@@ -20,6 +20,7 @@ import { round } from "./indicators.ts";
 import { SHADOWS, shadowCfg, shadowParams } from "./selective.ts";
 import { benchSymbolFor, updateBenchmarks, windowReturn } from "./benchmark.ts";
 import { refreshIntel, reviewerVerdict } from "./agents.ts";
+import { PRACTICE, liftLossStreak, practiceActive, practiceParams } from "./practice.ts";
 
 export const MAX_CATCHUP_MS = 3 * DAY;
 export const BACKTEST_DAYS = 30;
@@ -68,8 +69,12 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
   feed(state, `${cfg.id} bars`, failed.length < cfg.universe.length, failed.length ? `${source}: ${failed.length} symbol(s) failed (${failed.slice(0, 3).join(", ")})` : `${source} ok`);
   if (failed.length) recordError(state, `${cfg.id} feed`, new Error(Object.entries(raw.failures).map(([s, m]) => `${s}: ${m}`).join("; ").slice(0, 280)));
 
-  const params = state.params[cfg.id]!;
+  // Practice mode (on request): loosest settings, no losing-streak pause, a few labeled practice trades.
+  const practice = practiceActive(cfg.id, now);
+  const lifted = practice && liftLossStreak(a);
+  const params = practice ? practiceParams(state.params[cfg.id]!) : state.params[cfg.id]!;
   const ctx = buildContext(cfg, raw, params, true);
+  if (practice) ctx.practice = { entriesFrom: now - 20 * MIN, opened: 0 };
   ctx.intel = state.intel ?? null;
   ctx.reviewer = reviewerVerdict(state, cfg.id, version(state, cfg.id));
   const market = BAR_MINUTES === 5 ? labMarketOf(cfg) : null; // lab strategies are tuned on 5-minute bars
@@ -82,6 +87,10 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
   for (const t of times) await stepAt(cfg, a, params, ctx, t, version(state, cfg.id));
   a.lastProcessed["_"] = times.length ? times[times.length - 1]! : last;
   a.lastCheck = finishDiag(ctx.diag, now, "own", cfg.universe.length - failed.length, cfg.universe.length, times.length);
+  if (ctx.practice) {
+    feed(state, "practice mode", true, `${cfg.name}: ${ctx.practice.note ?? "no new practice trade this check"}${lifted ? "; losing-streak pause lifted" : ""}. On until ${new Date(PRACTICE.until).toISOString().slice(0, 16)} UTC.`);
+    delete ctx.practice;
+  }
   delete ctx.diag;
   // Latest prices (including the bar still forming) for an up-to-date balance.
   for (const [sym, s] of Object.entries(ctx.series)) {

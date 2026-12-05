@@ -17,3 +17,6 @@ Ten methods found on GitHub are rebuilt from their rules and tested next to VWAP
 - **Later:** your own computer, second by second, with 1-minute checks. See `docs/RUN-ON-YOUR-COMPUTER.md`.
 
 Netlify builds and deploys every update to `main` (15 credits each), so updates are batched.
+
+## Practice mode (Dec 5, 2026, on request)
+Crypto Fast runs its loosest settings until midnight New York (05:00 UTC Dec 6): thin volume and choppy markets allowed, no losing-streak pause (the daily loss limit stays on), and up to 3 practice trades, one new one per check. Each practice trade says "Practice mode" in its reason, has a stop (the wider of 1.5 ATR and 1%), a 2R target, sells half at +1R and trails the rest, and closes after 4 hours at most. The learning loop ignores them. Settings in `src/practice.ts`. Paper money only.

@@ -62,7 +62,7 @@ export function hints(accounts: AccountState[], params: Record<string, number>, 
   loosened("rsiBand", "rsiLongMax", 1, "RSI out of range");
   loosened("rsiBand", "rsiShortMin", -1, "RSI out of range");
 
-  const trades: Trade[] = accounts.flatMap((a) => a.trades).filter((t) => market == null || t.market === market);
+  const trades: Trade[] = accounts.flatMap((a) => a.trades).filter((t) => (market == null || t.market === market) && t.strategyId !== "practice"); // practice trades were opened on request, not by the rules
   const riskPct = (t: Trade): number => {
     const stop = Number(t.entryReadings.stop);
     return Number.isFinite(stop) && t.entryPrice > 0 ? (Math.abs(t.entryPrice - stop) / t.entryPrice) * 100 : Number.NaN;

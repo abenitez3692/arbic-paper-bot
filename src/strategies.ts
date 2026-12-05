@@ -8,6 +8,7 @@ import { closePartial, closePosition, equity, buyingPower, markPrice, openPositi
 import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_OPEN, MIN, REG_OPEN, REG_CLOSE } from "./time.ts";
 import { round } from "./indicators.ts";
 import { stepEnsemble } from "./lab.ts";
+import { PRACTICE_ID, stepPractice } from "./practice.ts";
 import { CHOP_MIN_ER, SELECTIVE_MIN_ER, drawdownScale, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
 import { newsVerdict, reviewerVerdict, riskVerdict, scanOrder, stamp, trendVerdict, type Intel } from "./agents.ts";
 import { daysTo, modeledQuote, pickFromChain, pickModeled, realizedVol, type PickRules } from "./options.ts";
@@ -30,6 +31,8 @@ export interface StepContext {
   intel?: Intel | null;
   /** The reviewer agent's line for this account's settings. */
   reviewer?: string;
+  /** Live only, while practice mode is on: entries allowed on bars from `entriesFrom`, at most one per check. */
+  practice?: { entriesFrom: number; opened: number; note?: string };
 }
 
 type P = Record<string, number>;
@@ -827,6 +830,7 @@ export async function stepAt(cfg: AccountConfig, a: AccountState, p: P, ctx: Ste
     case "vwap_intraday":
       await stepVwapIntraday(cfg, a, p, ctx, t, version);
       if (ctx.ensemble?.length) stepEnsemble(cfg, a, p, ctx, t, version);
+      if (ctx.practice || a.positions.some((x) => x.strategyId === PRACTICE_ID)) stepPractice(cfg, a, p, ctx, t, version);
       break;
     case "momentum_intraday":
       await stepMomentum(cfg, a, p, ctx, t, version);

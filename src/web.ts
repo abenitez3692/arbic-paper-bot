@@ -22,6 +22,7 @@ import type { AccountState, BotState } from "./types.ts";
 import type { Storage } from "./storage.ts";
 import { PAGES } from "./pages.ts";
 import { cryptoShiftWindow } from "./core.ts";
+import { PRACTICE, PRACTICE_ID, practiceActive } from "./practice.ts";
 
 export interface Backend {
   host: "netlify" | "computer";
@@ -307,6 +308,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
         : null,
       // Public summary only: no balances.
       alpacaPractice: { connected: state.alpaca?.connected ?? false, note: state.alpaca?.note ?? "No Alpaca practice keys yet.", ordersCopied: state.alpaca?.orders.length ?? 0, fillGap: slippage(state.alpaca) },
+      practiceMode: practiceSummary(state, now),
       stockMovers: state.movers ? { at: state.movers.at, source: state.movers.source, symbols: state.movers.movers.map((m) => m.symbol), notes: state.movers.notes } : null,
     });
   }
@@ -377,6 +379,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       sweep: state.sweep ?? null,
       intel: state.intel ?? null,
       movers: state.movers ?? null,
+      practice: practiceSummary(state, Date.now()),
       alpaca: state.alpaca ? { ...state.alpaca, links: Object.keys(state.alpaca.links).length, slippage: slippage(state.alpaca) } : null,
       requestLog: state.requestLog,
       health: { ...h, uptimeMs: now - h.startedAt, ...backend.runtime(state) },
@@ -427,4 +430,19 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
   if (path === "/api/learn" && req.method === "POST") return json(200, await backend.requestJob("learn"));
 
   return json(404, { error: "not found" });
+}
+
+/** Practice mode for the status page and dashboard: prices and times only, no balances or sizes. */
+function practiceSummary(state: BotState, now: number) {
+  const a = state.live[PRACTICE.accountId];
+  const name = ACCOUNTS.find((c) => c.id === PRACTICE.accountId)?.name ?? PRACTICE.accountId;
+  return {
+    on: practiceActive(PRACTICE.accountId, now),
+    account: name,
+    from: new Date(PRACTICE.from).toISOString(),
+    until: new Date(PRACTICE.until).toISOString(),
+    note: state.health.feeds["practice mode"]?.note ?? null,
+    open: (a?.positions ?? []).filter((p) => p.strategyId === PRACTICE_ID).map((p) => ({ symbol: p.symbol, side: p.side, openedAt: new Date(p.entryTime).toISOString(), entry: p.entryPrice, stop: p.stop, target: p.target ?? null, partialTaken: !!p.partialTaken })),
+    closed: (a?.trades ?? []).filter((t) => t.strategyId === PRACTICE_ID).map((t) => ({ symbol: t.symbol, openedAt: new Date(t.entryTime).toISOString(), closedAt: new Date(t.exitTime).toISOString(), entry: t.entryPrice, exit: t.exitPrice, why: t.exitReason })),
+  };
 }
