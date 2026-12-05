@@ -379,6 +379,8 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       params: state.params,
       paramHistory: [...state.paramHistory].reverse(),
       sweep: state.sweep ?? null,
+      ruleTest: state.ruleTest ?? null,
+      labRules: state.labRules ?? null,
       intel: state.intel ?? null,
       movers: state.movers ?? null,
       activity: mode === "live" ? (state.activity ?? []).slice(-150) : [],

@@ -25,6 +25,8 @@ export interface SignalStrategy {
   summary: string;
   source: string;
   license: string;
+  /** "revert" = a mean-reversion strategy (fades moves); the market-mode rule lets it trade only when the market is choppy. */
+  regime?: "revert";
   /** "rules" = rewritten from code under that license; "idea" = repo has no license, so only the published idea is used. */
   use: "rules" | "idea";
   markets: LabMarket[];
@@ -331,6 +333,7 @@ export const SIGNALS: SignalStrategy[] = [
   },
   {
     id: "intraday-reversal",
+    regime: "revert",
     name: "Intraday Reversal",
     summary: "Fades crosses of the 1-hour average (60 five-minute bars) between 10 AM and 3 PM New York; out by 3 PM.",
     source: "github.com/QuantConnect/Lean (Algorithm.Python/Alphas/IntradayReversalCurrencyMarketsAlpha.py)",
@@ -429,6 +432,7 @@ export const SIGNALS: SignalStrategy[] = [
   },
   {
     id: "bollinger-reversal",
+    regime: "revert",
     name: "Bollinger reversal",
     summary: "Buys a close back inside the lower band, shorts a close back inside the upper band; target the middle band.",
     source: "github.com/je-suis-tm/quant-trading (Bollinger Bands Pattern Recognition backtest.py), simplified",

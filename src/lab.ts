@@ -11,7 +11,7 @@ import { barAt, canEnter, exitIfHit, sizeByRisk, snapshot, resolveMissed, stepTi
 import { SIGNALS, extra, signalById, type LabMarket, type SignalStrategy } from "./signals.ts";
 import type { Series } from "./series.ts";
 import { metrics } from "./backtest.ts";
-import { CHOP_MIN_ER, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
+import { CHOP_MIN_ER, SELECTIVE_MIN_ER, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
 import { buildContext, type RawData } from "./feeds.ts";
 import { et, inRegularSession, DAY } from "./time.ts";
 import { round } from "./indicators.ts";
@@ -115,9 +115,12 @@ function tryEntry(cfg: AccountConfig, a: AccountState, sig: SignalStrategy, mark
   // A stop on the wrong side of price (or at it) means the signal is not tradable.
   if (!Number.isFinite(e.stop) || (long ? e.stop >= c : e.stop <= c)) return false;
   if (e.target != null && (long ? e.target <= c : e.target >= c)) return false;
-  // Market-mood filter: no new trades in choppy markets or around big news events.
+  // Market-mood filter: no new trades around big news events. Trend strategies sit out choppy markets.
+  // Market mode (revertGate on): mean-reversion strategies do the opposite and trade only when the market is NOT clearly trending.
   const er = efficiencyRatio(s, i);
-  if ((Number.isFinite(er) && er < CHOP_MIN_ER) || newsEvent(t)) return false;
+  const revert = sig.regime === "revert" && (p[`revertGate_${market}`] ?? 0) > 0;
+  const wrongMarket = Number.isFinite(er) && (revert ? er >= SELECTIVE_MIN_ER : er < CHOP_MIN_ER);
+  if (wrongMarket || newsEvent(t)) return false;
   const qty = sizeByRisk(a, cfg, c, e.stop, p.riskPct!, p.maxPositionPct!, t, volScale(s, i));
   if (qty <= 0) return false;
   const reason = `${long ? "LONG" : "SHORT"} ${s.symbol}${tag}: ${sig.name}. ${e.why}. Stop ${round(e.stop, 6)}${e.target != null ? `, target ${round(e.target, 6)}` : ", no fixed target"}.`;
@@ -128,7 +131,7 @@ function tryEntry(cfg: AccountConfig, a: AccountState, sig: SignalStrategy, mark
 /** One closed bar for one lab account. */
 export function stepLab(lab: LabAccount, a: AccountState, ctx: StepContext, t: number, version: number): void {
   const { cfg, sig, market } = lab;
-  const p = LAB_PARAMS;
+  const p: P = { ...LAB_PARAMS, ...ctx.labRules };
   rollDay(a, t);
   accrueBorrow(cfg, a, t);
   for (const pos of [...a.positions]) {
@@ -154,7 +157,7 @@ export function stepLab(lab: LabAccount, a: AccountState, ctx: StepContext, t: n
  */
 export function stepEnsemble(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): void {
   const market: LabMarket = cfg.market === "crypto" ? "crypto" : "stock";
-  const rules: P = { ...LAB_PARAMS, ...pick(p, ["riskPct", "maxPositionPct", "maxOpen", "dailyLossPct", "maxConsecLosses", "maxHoldBars"]) };
+  const rules: P = { ...LAB_PARAMS, ...ctx.labRules, ...pick(p, ["riskPct", "maxPositionPct", "maxOpen", "dailyLossPct", "maxConsecLosses", "maxHoldBars"]) };
   for (const pos of [...a.positions]) {
     if (!pos.strategyId) continue;
     const sig = signalById(pos.strategyId);
@@ -185,9 +188,11 @@ function pick(p: P, keys: string[]): P {
 // ---------------------------------------------------------------- backtest and ranking
 
 /** Context for a lab market built from its fast account's raw data (no extra downloads). */
-export function labContext(market: LabMarket, raw: RawData, live: boolean): StepContext {
+export function labContext(market: LabMarket, raw: RawData, live: boolean, labRules?: Record<string, number>): StepContext {
   const base = baseFor(market);
-  return buildContext(base, raw, {}, live);
+  const ctx = buildContext(base, raw, {}, live);
+  if (labRules) ctx.labRules = labRules;
+  return ctx;
 }
 
 /** Replays one lab account over bars closing in (from, to]. */

@@ -84,6 +84,7 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
   if (market) {
     const top = state.labRanking?.top[market] ?? [];
     if (top.length) ctx.ensemble = top;
+    if (state.labRules) ctx.labRules = state.labRules;
   }
   const times = stepTimes(ctx, last, now);
   ctx.diag = newDiag();
@@ -115,7 +116,7 @@ async function stepShadows(state: BotState, cfg: AccountConfig, fastCtx: StepCon
     if (!a) continue;
     const scfg = shadowCfg(def);
     const params = shadowParams(state.params[cfg.id]!);
-    const ctx: StepContext = { series: fastCtx.series, live: true, ...(fastCtx.bias ? { bias: fastCtx.bias } : {}) };
+    const ctx: StepContext = { series: fastCtx.series, live: true, ...(fastCtx.bias ? { bias: fastCtx.bias } : {}), ...(state.labRules ? { labRules: state.labRules } : {}) };
     let last = a.lastProcessed["_"] ?? now;
     if (now - last > MAX_CATCHUP_MS) last = now - MAX_CATCHUP_MS;
     try {
@@ -136,7 +137,7 @@ async function stepShadows(state: BotState, cfg: AccountConfig, fastCtx: StepCon
 
 /** The lab accounts for one market read the same bars the fast account just fetched. */
 function stepLabMarket(state: BotState, market: LabMarket, fastCtx: StepContext, now: number): void {
-  const ctx: StepContext = { series: fastCtx.series, live: true, ...(fastCtx.bias ? { bias: fastCtx.bias } : {}) };
+  const ctx: StepContext = { series: fastCtx.series, live: true, ...(fastCtx.bias ? { bias: fastCtx.bias } : {}), ...(state.labRules ? { labRules: state.labRules } : {}) };
   for (const lab of LAB) {
     if (lab.market !== market) continue;
     const a = state.lab[lab.cfg.id];
@@ -390,7 +391,7 @@ export async function runBacktest(state: BotState, now: number): Promise<void> {
         out[cfg.id] = await replay(cfg, state.params[cfg.id]!, raw, from, to, version(state, cfg.id));
         const market = labMarketOf(cfg);
         if (market) {
-          const ctx = labContext(market, raw, false);
+          const ctx = labContext(market, raw, false, state.labRules);
           for (const lab of LAB) if (lab.market === market) labOut[lab.cfg.id] = replayLab(lab, ctx, from, to);
         }
         for (const def of SHADOWS) if (def.baseId === cfg.id) shadowOut[def.id] = await replay(shadowCfg(def), shadowParams(state.params[cfg.id]!), raw, from, to, version(state, cfg.id));
@@ -405,7 +406,7 @@ export async function runBacktest(state: BotState, now: number): Promise<void> {
         hold[cfg.id] = await replay(cfg, state.params[cfg.id]!, raw, w.from, w.to, version(state, cfg.id));
         const market = labMarketOf(cfg);
         if (market) {
-          const ctx = labContext(market, raw, false);
+          const ctx = labContext(market, raw, false, state.labRules);
           for (const lab of LAB) if (lab.market === market) labHold[lab.cfg.id] = replayLab(lab, ctx, w.from, w.to);
           labHoldWin = w;
         }

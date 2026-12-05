@@ -13,6 +13,7 @@ import { capRisk, killSwitch } from "./risk.ts";
 import { CHOP_MIN_ER, SELECTIVE_MIN_ER, drawdownScale, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
 import { newsVerdict, reviewerVerdict, riskVerdict, scanOrder, stamp, trendVerdict, type Intel } from "./agents.ts";
 import { daysTo, modeledQuote, pickFromChain, pickModeled, realizedVol, type PickRules } from "./options.ts";
+import { breakevenAt, entryRuleFails, limitFilled, limitLevel, staleExit } from "./entryexit.ts";
 
 export interface StepContext {
   /** Primary bars per symbol: 5-minute (intraday + options underlyings), 6-hour (crypto trend), daily (stock swing). */
@@ -32,6 +33,8 @@ export interface StepContext {
   intel?: Intel | null;
   /** The reviewer agent's line for this account's settings. */
   reviewer?: string;
+  /** Lab rule switches that the rule test turned on (e.g. revertGate: mean reversion only in choppy markets). */
+  labRules?: Record<string, number>;
   /** Live only, while practice mode is on: entries allowed on bars from `entriesFrom`, at most one per check. */
   practice?: { entriesFrom: number; opened: number; note?: string };
 }
@@ -286,6 +289,8 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
   const isStock = cfg.market === "stock";
   const minute = et(t).minutes;
 
+  // 0) Limit entries waiting for a pullback: fill or cancel on this bar.
+  workPending(cfg, a, p, ctx, t, version);
   // 1) Manage open positions on this bar (positions from the top-3 picks are managed by their own strategy).
   for (const pos of [...a.positions]) {
     if (pos.strategyId || pos.market !== cfg.market) continue;
@@ -299,11 +304,13 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
     const long = pos.side === "long";
     const r = pos.initialRisk;
     const fav = long ? b.h - pos.entryPrice : pos.entryPrice - b.l;
-    if (!pos.breakevenArmed && r > 0 && fav >= r) {
+    const be = breakevenAt(p);
+    if (!pos.breakevenArmed && be > 0 && r > 0 && fav >= be * r) {
       pos.breakevenArmed = true;
       pos.stop = pos.entryPrice; // +1R reached: the trade can no longer lose (before fees)
     }
     if (scaleOutAndTrail(cfg, a, pos, s, i, t, version, p)) continue;
+    if (staleExit(cfg, a, pos, s, i, t, version, p, snapshot(s, i))) continue;
     const c = b.c, v = s.vwap[i]!, e9 = s.ema9[i]!, e20 = s.ema20[i]!;
     const momentumGone = long ? c < v || e9 < e20 : c > v || e9 > e20;
     if (pos.breakevenArmed && momentumGone) {
@@ -332,7 +339,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
   const blockedAll = canEnter(a, p);
 
   for (const sym of symbols) {
-    if (a.positions.some((x) => x.symbol === sym)) continue;
+    if (a.positions.some((x) => x.symbol === sym) || a.pending?.some((x) => x.symbol === sym)) continue;
     const s = ctx.series[sym];
     const i = barAt(s, t);
     if (!s || i < 1) continue;
@@ -367,6 +374,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       if (nv?.block) fails.push(nv.block);
       // High-selectivity test: only take trades where every signal agrees strongly.
       const conf = confluence(s, i, side, mb.bias, er, rv);
+      fails.push(...entryRuleFails(s, i, side, p, ctx.bias, t, cfg.market));
       if (p.selective) {
         if (rv < (p.selRelVol ?? 1.5)) fails.push("selVolume");
         if (!(er >= SELECTIVE_MIN_ER)) fails.push("selTrend");
@@ -416,13 +424,67 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         `${long ? "LONG" : "SHORT"} ${sym}: ${core}${p.selective ? ` (high-selectivity: ${conf.count} of ${conf.of} signals agree)` : ""}. Market bias ${mb.bias} (${mb.note}). ` +
         `Price ${long ? "above" : "below"} prior close ${fmt(pc)}, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}, volume ${rv.toFixed(1)}x average. ` +
         `Stop ${fmt(stop)} (${p.stopAtr} ATR past VWAP), target ${fmt(target)} (${p.targetR}R).`;
-      const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "limit", time: t, stop, target, reason, readings });
+      if (placeLimit(a, p, s, i, sym, side, c, stop, at, reason, readings, t)) break;
+      // An order at the candle's close is a market order: taker fee and slippage, not the cheaper maker fee.
+      const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "market", time: t, stop, target, reason, readings });
       if (opened && ctx.diag) ctx.diag.opened++;
       if (opened) break; // one new trade per bar
     }
   }
 }
 
+
+
+// ---------------------------------------------------------------- limit entries (the limit-entry rule)
+
+/** Rests a limit order limitAtr ATRs back from the close instead of buying at the close. Returns true if placed. */
+function placeLimit(a: AccountState, p: P, s: Series, i: number, sym: string, side: Side, c: number, stop: number, at: number, reason: string, readings: Readings, t: number): boolean {
+  if (!(p.limitEntry ?? 0)) return false;
+  const lvl = limitLevel(side, c, stop, at, p.limitAtr ?? 0.25);
+  if (lvl == null) return false;
+  const bars = Math.max(1, Math.round(p.limitBars ?? 2));
+  (a.pending ??= []).push({
+    symbol: sym,
+    side,
+    level: lvl,
+    stop,
+    targetR: p.targetR ?? 2,
+    placedAt: t,
+    expiresAt: t + bars * s.barMs,
+    reason: `${reason} Limit order at ${fmt(lvl)} (${p.limitAtr ?? 0.25} ATR pullback, maker fee), cancelled if not filled within ${bars * Math.round(s.barMs / MIN)} minutes.`,
+    readings: { ...readings, limitPrice: round(lvl, 6) },
+  });
+  return true;
+}
+
+/** Fills a resting limit order only if a later bar trades through it by the spread; cancels it when it expires. */
+function workPending(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): void {
+  if (!a.pending?.length) return;
+  const keep: typeof a.pending = [];
+  for (const o of a.pending) {
+    const s = ctx.series[o.symbol];
+    const i = barAt(s, t);
+    if (!s || i < 0 || t <= o.placedAt) {
+      if (t < o.expiresAt + 6 * 3_600_000) keep.push(o); // no bar yet: keep waiting (dropped if the feed is gone for hours)
+      continue;
+    }
+    const b = s.candles[i]!;
+    if (!limitFilled(o.side, o.level, b.l, b.h, cfg.fees.spreadPct ?? 0)) {
+      if (t < o.expiresAt) keep.push(o);
+      continue;
+    }
+    if (canEnter(a, p) || a.positions.some((x) => x.symbol === o.symbol)) continue;
+    const vs = volScale(s, i);
+    const qty = sizeByRisk(a, cfg, o.level, o.stop, p.riskPct!, p.maxPositionPct!, t, vs);
+    if (qty <= 0) continue;
+    const risk = Math.abs(o.level - o.stop);
+    const target = o.side === "long" ? o.level + o.targetR * risk : o.level - o.targetR * risk;
+    const pos = openPosition(a, { cfg, symbol: o.symbol, side: o.side, qty, price: o.level, style: "limit", time: t, stop: o.stop, target, reason: `${o.reason} Filled at ${fmt(o.level)}.`, readings: { ...o.readings, target: round(target, 6) } });
+    // Same-bar check: if this bar also reached the stop after the fill, count it as stopped (the cautious reading).
+    if (pos && (o.side === "long" ? b.l <= o.stop : b.h >= o.stop)) exitIfHit(cfg, a, pos, s, i, t, version);
+  }
+  a.pending = keep;
+}
 
 // ---------------------------------------------------------------- Momentum (quick movers and poppers)
 
@@ -466,6 +528,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
 
   // 1) Manage open trades: stop, target, breakeven at +1R, then sell when momentum fades. Never held past the time limit,
   //    and stocks are always flat before the 4:00 PM close (no overnight holds).
+  workPending(cfg, a, p, ctx, t, version);
   for (const pos of [...a.positions]) {
     if (pos.market !== cfg.market) continue;
     const s = ctx.series[pos.symbol];
@@ -478,11 +541,13 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
     const long = pos.side === "long";
     const r = pos.initialRisk;
     const fav = long ? b.h - pos.entryPrice : pos.entryPrice - b.l;
-    if (!pos.breakevenArmed && r > 0 && fav >= r) {
+    const be = breakevenAt(p);
+    if (!pos.breakevenArmed && be > 0 && r > 0 && fav >= be * r) {
       pos.breakevenArmed = true;
       pos.stop = pos.entryPrice;
     }
     if (scaleOutAndTrail(cfg, a, pos, s, i, t, version, p)) continue;
+    if (staleExit(cfg, a, pos, s, i, t, version, p, snapshot(s, i))) continue;
     const c = b.c, e9 = s.ema9[i]!;
     if (pos.breakevenArmed && Number.isFinite(e9) && (long ? c < e9 : c > e9)) {
       closePosition(cfg, a, pos, c, "market", t, `Momentum faded: closed back ${long ? "below" : "above"} the 9 EMA`, snapshot(s, i), version);
@@ -505,7 +570,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
   const blockedAll = canEnter(a, p);
 
   for (const { symbol: sym, movePct } of movers) {
-    if (a.positions.some((x) => x.symbol === sym)) continue;
+    if (a.positions.some((x) => x.symbol === sym) || a.pending?.some((x) => x.symbol === sym)) continue;
     const s = ctx.series[sym];
     const i = barAt(s, t);
     if (!s || i < 1) continue;
@@ -540,6 +605,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
       if (news) fails.push("newsEvent");
       const nv = isStock ? null : newsVerdict(ctx.intel, sym, side, t);
       if (nv?.block) fails.push(nv.block);
+      fails.push(...entryRuleFails(s, i, side, p, ctx.bias, t, cfg.market));
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
       if (ctx.diag) {
         ctx.diag.setups++;
@@ -588,6 +654,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
         `${Number.isFinite(movePct) ? `, a top mover today (${movePct > 0 ? "+" : ""}${movePct}%)` : ""}. ` +
         `Price ${long ? "above" : "below"} VWAP, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}. ` +
         `Stop ${fmt(stop)}, target ${fmt(target)} (${p.targetR}R), out within ${((p.maxHoldBars ?? 36) * 5) / 60} hours.`;
+      if (placeLimit(a, p, s, i, sym, side, c, stop, at, reason, readings, t)) break;
       const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "market", time: t, stop, target, reason, readings });
       if (opened && ctx.diag) ctx.diag.opened++;
       if (opened) break;

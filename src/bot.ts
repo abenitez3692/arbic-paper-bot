@@ -17,6 +17,7 @@ import { closePosition, markPrice, equity } from "./engine.ts";
 import { snapshot, type StepContext } from "./strategies.ts";
 import { tick, dueJobs, runBacktest, runLearning, recordError, applyWithdraw, applyRequests, shiftConfig } from "./core.ts";
 import { runSweep, sweepDue } from "./sweep.ts";
+import { runRuleTest, ruleTestDue } from "./ruletest.ts";
 import { snapshotPositions, syncAlpaca } from "./alpaca.ts";
 import { yahooQuote } from "./data.ts";
 import { dayKey, inRegularSession, MIN } from "./time.ts";
@@ -116,6 +117,12 @@ export class Bot {
         void runSweep(this.state, Date.now(), (id) => this.state.live[id]?.paramsVersion ?? 1)
           .then(() => saveState(this.storage, this.state))
           .catch((e) => recordError(this.state, "tuning sweep", e))
+          .finally(() => (this.backtestRunning = false));
+      } else if (ruleTestDue(this.state, now) && !this.backtestRunning) {
+        this.backtestRunning = true;
+        void runRuleTest(this.state, Date.now(), (id) => this.state.live[id]?.paramsVersion ?? 1)
+          .then(() => saveState(this.storage, this.state))
+          .catch((e) => recordError(this.state, "entry/exit rule test", e))
           .finally(() => (this.backtestRunning = false));
       } else if (due.backtest || asked.backtest) void this.runBacktest();
       if (due.learn || asked.learn) void this.runLearning();

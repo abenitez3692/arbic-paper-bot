@@ -368,6 +368,8 @@ details.why summary::-webkit-details-marker{display:none}
       <div class="sboard" id="sboard"></div>
       <div class="ph" style="margin-top:10px"><h2>Mutation log</h2><span class="hint">One rule changed per pass, judged on unseen weeks</span></div>
       <div class="tmscroll" id="mlog"></div>
+      <div class="ph" style="margin-top:10px"><h2>Entry &amp; exit rule test</h2><span class="hint" id="rt-hint">Each rule replayed on and off after fees; kept only if it improves the unseen weeks</span></div>
+      <div class="tmscroll" id="rtest"></div>
     </section>
     <section class="tm">
       <div class="ph"><h2>Exit guard</h2><span class="hint">How close each open position is to each hard limit (darker = closer)</span></div>
@@ -1677,6 +1679,21 @@ function renderStrat() {
   $("mlog").innerHTML = ms.length ? `<table class="tmt"><thead><tr><th>When</th><th>Account</th><th>Rule change</th><th>Verdict</th><th>Why</th></tr></thead><tbody>${ms.slice(0, 40).map((m) => `<tr><td class="muted">${when(m.at)}</td><td>${esc(shortName(m.accountId))}</td><td>${esc(m.param)} ${m.from} → ${m.to}</td><td><span class="vtag ${m.verdict}">${m.verdict.toUpperCase()}</span></td><td style="white-space:normal;min-width:220px">${esc(m.why)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">The researcher logs its first rule change at the next tuning sweep.</div>`;
 }
 
+// ---- 6b. Entry/exit rule test
+function renderRuleTest() {
+  const rt = data.ruleTest;
+  if (!rt) { $("rtest").innerHTML = `<div class="empty">The first entry/exit rule test runs at the next free check (about 15 minutes after the tuning sweep). Results show here.</div>`; return; }
+  const rows = [];
+  for (const a of rt.accounts || []) for (const r of a.rows) rows.push({ acct: shortName(a.accountId), r });
+  if (rt.lab) rows.push({ acct: "Lab (crypto)", r: rt.lab });
+  const kept = rows.filter((x) => x.r.verdict === "kept").length;
+  $("rt-hint").textContent = `Ran ${when(rt.ranAt)} · ${kept} kept of ${rows.filter((x) => x.r.recent).length} tested`;
+  const cell = (m) => (m ? `${signed(m.netPnl)} <span class="muted">(${m.trades})</span>` : `<span class="muted">-</span>`);
+  const tag = (v) => `<span class="vtag ${v === "kept" ? "kept" : v === "rejected" ? "killed" : "testing"}">${esc(v.toUpperCase())}</span>`;
+  $("rtest").innerHTML = `<table class="tmt"><thead><tr><th>Account</th><th>Rule</th><th class="num">Unseen weeks</th><th class="num">Last 30 days</th><th>Verdict</th><th>Why</th></tr></thead><tbody>${rows.map(({ acct, r }) => `<tr><td>${esc(acct)}</td><td title="${esc(r.what)}"><b>${esc(r.label)}</b></td><td class="num">${cell(r.unseen)}</td><td class="num">${cell(r.recent)}</td><td>${tag(r.verdict)}</td><td style="white-space:normal;min-width:220px">${esc(r.why)}</td></tr>`).join("")}</tbody></table>` +
+    `<div class="muted" style="font-size:10.5px;margin-top:4px">Already built in: ${esc((rt.alreadyOn || []).join(" "))} Money is net after fees on a $100 paper account; (n) = trades.</div>`;
+}
+
 // ---- 7. Agent log
 function renderAgentLog() {
   const L = [];
@@ -1751,7 +1768,7 @@ function renderTerminal() {
   const live = mode === "live" && data;
   z.style.display = live ? "" : "none";
   if (!live) return;
-  const parts = [renderTmHead, renderPipe, renderFunnel, renderMain, renderScan, renderTxTape, renderStrat, renderAgentLog, renderGuard, renderBooks, renderDist];
+  const parts = [renderTmHead, renderPipe, renderFunnel, renderMain, renderScan, renderTxTape, renderStrat, renderRuleTest, renderAgentLog, renderGuard, renderBooks, renderDist];
   for (const fn of parts) { try { fn(); } catch (e) { console.error(fn.name, e); } }
 }
 function updateTerminalLive() {

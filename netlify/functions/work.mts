@@ -7,6 +7,7 @@ import { workerKey, withLock } from "../../src/netlify-shared.ts";
 import { loadState, saveState, dailyBackup } from "../../src/store.ts";
 import { tick, dueJobs, runBacktest, runLearning, applyRequests, recordError, logRequest } from "../../src/core.ts";
 import { runSweep, sweepDue } from "../../src/sweep.ts";
+import { runRuleTest, ruleTestDue } from "../../src/ruletest.ts";
 import { dayKey } from "../../src/time.ts";
 import { snapshotPositions, syncAlpaca } from "../../src/alpaca.ts";
 import { collectCharts, saveCharts } from "../../src/charts.ts";
@@ -43,6 +44,16 @@ export default async (req: Request) => {
         await runSweep(state, Date.now(), (id) => state.live[id]?.paramsVersion ?? 1);
       } catch (e) {
         recordError(state, "tuning sweep", e);
+      }
+      await saveState(storage, state);
+    }
+    // Entry/exit rule test: once a day (and right after a new rule list ships), in a run of its own.
+    if (!swept && ruleTestDue(state, now)) {
+      swept = true;
+      try {
+        await runRuleTest(state, Date.now(), (id) => state.live[id]?.paramsVersion ?? 1);
+      } catch (e) {
+        recordError(state, "entry/exit rule test", e);
       }
       await saveState(storage, state);
     }

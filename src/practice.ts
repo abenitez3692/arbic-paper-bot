@@ -123,7 +123,7 @@ export function stepPractice(cfg: AccountConfig, a: AccountState, p: P, ctx: Ste
     const reason =
       `Practice mode (opened on your request, not by the normal rules): LONG ${sym}, ${why}. ` +
       `Stop ${fmt(stop)}, target ${fmt(target)} (${w.targetR}R). Sells half at +1R, then trails the stop ${EXITS.trailAtr} ATR behind; closes after ${w.maxHoldMin / 60} hours at most.`;
-    const opened = openPosition(a, { cfg, symbol: sym, side: "long", qty, price: c, style: "limit", time: t, stop, target, reason, readings, strategyId: PRACTICE_ID });
+    const opened = openPosition(a, { cfg, symbol: sym, side: "long", qty, price: c, style: "market", time: t, stop, target, reason, readings, strategyId: PRACTICE_ID });
     if (opened) {
       pr.opened++;
       pr.note = `Practice mode opened ${sym}`;

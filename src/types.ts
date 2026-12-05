@@ -172,6 +172,8 @@ export interface AccountState {
   lastCheck?: CheckDiag;
   /** Beat-the-market score: the price of the benchmark (BTC-USD or SPY) when this account started, and now. */
   bench?: { symbol: string; startPrice: number; startAt: number; lastPrice: number; lastAt: number };
+  /** Limit entries waiting for a pullback fill (the limit-entry rule). Cancelled if not filled in time. */
+  pending?: import("./entryexit.ts").PendingEntry[];
 }
 
 export interface ParamChange {
@@ -228,6 +230,10 @@ export interface BotState {
   shadowHoldout?: Record<string, AccountState> | null;
   params: Record<string, Record<string, number>>;
   paramHistory: ParamChange[];
+  /** Lab rule switches the rule test turned on (revertGate: mean reversion only in choppy markets). */
+  labRules?: Record<string, number>;
+  /** Latest entry/exit rule test: each rule replayed on/off after fees, and which were kept. */
+  ruleTest?: import("./ruletest.ts").RuleTestReport | null;
   /** Latest crypto tuning sweep (every 6 hours): every version tested and which one went live. */
   sweep?: import("./sweep.ts").SweepReport | null;
   /** The researcher/critic log: one rule changed per pass, kept, rejected, killed, reverted or confirmed. */
