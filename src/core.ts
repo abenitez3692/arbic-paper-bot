@@ -5,10 +5,10 @@
 // same bar-by-bar decisions as one every 5 minutes; it just records them a little later.
 // PAPER ONLY: nothing here can reach a broker or exchange account. All data is public and read-only.
 import { ACCOUNTS, BAR_MINUTES, type AccountConfig } from "./config.ts";
-import type { AccountState, BotState } from "./types.ts";
+import type { AccountState, BotState, CheckDiag } from "./types.ts";
 import type { Storage } from "./storage.ts";
 import { closePosition, markPrice, recordEquity, withdraw } from "./engine.ts";
-import { barAt, snapshot, stepAt, stepTimes, resolveMissed, type StepContext } from "./strategies.ts";
+import { newDiag, type Diag, barAt, snapshot, stepAt, stepTimes, resolveMissed, type StepContext } from "./strategies.ts";
 import { fetchRaw, buildContext, type RawData } from "./feeds.ts";
 import { replay, missedWindowBars } from "./backtest.ts";
 import { learn } from "./learn.ts";
@@ -72,8 +72,11 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
     if (top.length) ctx.ensemble = top;
   }
   const times = stepTimes(ctx, last, now);
+  ctx.diag = newDiag();
   for (const t of times) await stepAt(cfg, a, params, ctx, t, version(state, cfg.id));
   if (times.length) a.lastProcessed["_"] = times[times.length - 1]!;
+  a.lastCheck = finishDiag(ctx.diag, now, "own", cfg.universe.length - failed.length, cfg.universe.length, times.length);
+  delete ctx.diag;
   // Latest prices (including the bar still forming) for an up-to-date balance.
   for (const [sym, s] of Object.entries(ctx.series)) {
     const c = s.close[s.close.length - 1];
@@ -138,6 +141,13 @@ function stepLabMarket(state: BotState, market: LabMarket, fastCtx: StepContext,
   }
 }
 
+/** Turns one check's tallies into the dashboard's plain record (top blockers first, one reading per coin). */
+export function finishDiag(d: Diag | undefined, now: number, mode: "own" | "crypto shift", ok: number, of: number, newBars: number): CheckDiag {
+  const blocks = Object.fromEntries(Object.entries(d?.blocks ?? {}).sort((x, y) => y[1] - x[1]));
+  const note = !newBars ? "No new 5-minute bar closed since the last check." : d?.opened ? `${d.opened} trade(s) opened.` : "No trade: every setup failed at least one rule.";
+  return { at: now, mode, pricesOk: ok, pricesOf: of, bars: d?.bars ?? 0, setups: d?.setups ?? 0, oneAway: d?.oneAway ?? 0, opened: d?.opened ?? 0, blocks, coins: [...(d?.coins.values() ?? [])], note };
+}
+
 /** One check of every account. Accounts run side by side; one account's feed failing never stops the others. */
 // ------------------------------------------------------------- crypto shift
 // Off-hours rule: when an account's own market is closed it trades crypto with the
@@ -188,6 +198,7 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
   feed(state, `${cfg.id} crypto shift`, failed.length < base.universe.length, failed.length ? `${failed.length} coin(s) failed` : "Coinbase candles ok");
   const ctx = buildContext(base, raw, params, true);
   const times = stepTimes(ctx, last, now);
+  ctx.diag = newDiag();
   for (const t of times) {
     if (inWindow(t)) {
       await stepAt(scfg, a, params, ctx, t, v);
@@ -201,6 +212,8 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
     }
   }
   if (times.length) a.lastProcessed[SHIFT_KEY] = times[times.length - 1]!;
+  if (inWindow(now)) a.lastCheck = finishDiag(ctx.diag, now, "crypto shift", base.universe.length - failed.length, base.universe.length, times.length);
+  delete ctx.diag;
   for (const pos of a.positions) {
     if (pos.market !== "crypto") continue;
     const sr = ctx.series[pos.symbol];
@@ -229,6 +242,10 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
       }
       // Same account, run after its own market step so the two never interleave.
       if (cfg.market !== "crypto") {
+        const own = state.live[cfg.id]!;
+        if (!stockFeedOpen(now, cfg) && !cryptoShiftWindow(now, cfg, !fresh)) {
+          own.lastCheck = { at: now, mode: "closed", pricesOk: 0, pricesOf: 0, bars: 0, setups: 0, oneAway: 0, opened: 0, blocks: {}, coins: [], note: "Its market is closed and it is about to switch back from crypto." };
+        }
         try {
           await stepCryptoShift(state, cfg, now, !fresh);
         } catch (e) {

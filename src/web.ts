@@ -144,6 +144,7 @@ function accountView(a: AccountState, now: number, backtest: AccountState | null
     universe: cfg?.universe ?? [],
     robinhoodNote: cfg?.robinhoodNote ?? "",
     mode: a.mode,
+    lastCheck: a.lastCheck ?? null,
     startingBalance: a.startingBalance,
     equity: Math.round(equity(a) * 100) / 100,
     cash: Math.round(a.cash * 100) / 100,
@@ -284,6 +285,12 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       runningSinceHours: Math.round((now - h.startedAt) / 36e5),
       feeds: h.feeds,
       prices,
+      // What each account's last check saw (counts and readings only, no balances).
+      accounts: ACCOUNTS.map((c) => {
+        const lc = state.live[c.id]?.lastCheck;
+        const bt = state.backtest?.[c.id];
+        return { id: c.id, lastCheck: lc ?? null, backtestTrades30d: bt ? bt.trades.length : null };
+      }),
     });
   }
 

@@ -21,11 +21,31 @@ export interface StepContext {
   live: boolean;
   /** Live only: Cboe chain for an underlying (null if the feed failed). */
   getChain?: (symbol: string) => Promise<OptionChain | null>;
+  /** Live only: tallies what each bar check saw, for the dashboard's "last check" line. */
+  diag?: Diag;
   /** Fast accounts only: the lab strategies ranked best on unseen days, which may also open trades here. */
   ensemble?: string[];
 }
 
 type P = Record<string, number>;
+
+export interface Diag {
+  bars: number;
+  setups: number;
+  oneAway: number;
+  opened: number;
+  blocks: Record<string, number>;
+  coins: Map<string, { symbol: string; price: number; relVol: number; trend: number; rsi: number; vwapAtr: number; verdict: string }>;
+}
+export const newDiag = (): Diag => ({ bars: 0, setups: 0, oneAway: 0, opened: 0, blocks: {}, coins: new Map() });
+const tally = (d: Diag | undefined, k: string) => {
+  if (d) d.blocks[k] = (d.blocks[k] ?? 0) + 1;
+};
+function seen(d: Diag | undefined, sym: string, c: number, rv: number, er: number, rs: number, v: number, at: number, verdict: string): void {
+  if (!d) return;
+  d.bars++;
+  d.coins.set(sym, { symbol: sym, price: c, relVol: round(rv, 2), trend: Number.isFinite(er) ? round(er, 3) : -1, rsi: round(rs, 1), vwapAtr: at > 0 ? round((c - v) / at, 2) : 0, verdict });
+}
 /** maxHoldBars is counted in 5-minute steps, so a hold limit means the same clock time at any bar size. */
 export const holdLimitMs = (p: P): number => (p.maxHoldBars ?? 48) * 5 * MIN;
 const pct = (a: number, b: number) => round(((a - b) / b) * 100, 3);
@@ -68,7 +88,7 @@ export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, s
   const scale = vol * drawdownScale(a).scale;
   let notional = (eq * riskPct * scale * entry) / risk;
   notional = Math.min(notional, eq * maxPositionPct, buyingPower(a, t) * 0.97);
-  if (notional < 1) return 0; // $1 minimum order: Alpaca fractional shares and Coinbase small orders
+  if (notional < 1) return 0; // $1 minimum order: Alpaca fractional shares and small crypto orders
   return Math.floor((notional / entry) * 1e6) / 1e6;
 }
 
@@ -261,6 +281,9 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
     const setups: { side: Side; core: string }[] = [];
     if (c > v && (b.l <= v + touch || prevC < prevV)) setups.push({ side: "long", core: prevC < prevV ? "VWAP reclaim (crossed back above VWAP)" : "VWAP hold (dipped to VWAP and closed above)" });
     if (c < v && (b.h >= v - touch || prevC > prevV)) setups.push({ side: "short", core: prevC > prevV ? "VWAP loss (crossed back below VWAP)" : "VWAP rejection (popped to VWAP and closed below)" });
+    const erSeen = efficiencyRatio(s, i);
+    seen(ctx.diag, sym, c, rv, erSeen, rs, v, at, setups.length ? "setup" : "noVwapTest");
+    if (!setups.length) tally(ctx.diag, "noVwapTest");
 
     for (const { side, core } of setups) {
       const long = side === "long";
@@ -284,6 +307,13 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         if (!conf.hourTrend) fails.push("selHourTrend");
       }
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+      if (ctx.diag) {
+        ctx.diag.setups++;
+        for (const f of fails) tally(ctx.diag, f);
+        if (fails.length === 1) ctx.diag.oneAway++;
+        const co = ctx.diag.coins.get(sym);
+        if (co) co.verdict = fails.length ? fails.join("+") : "opened";
+      }
 
       const stop = long ? Math.min(v - p.stopAtr! * at, c * 0.998) : Math.max(v + p.stopAtr! * at, c * 1.002);
       const risk = Math.abs(c - stop);
@@ -319,6 +349,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         `Price ${long ? "above" : "below"} prior close ${fmt(pc)}, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}, volume ${rv.toFixed(1)}x average. ` +
         `Stop ${fmt(stop)} (${p.stopAtr} ATR past VWAP), target ${fmt(target)} (${p.targetR}R).`;
       const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "limit", time: t, stop, target, reason, readings });
+      if (opened && ctx.diag) ctx.diag.opened++;
       if (opened) break; // one new trade per bar
     }
   }
@@ -418,6 +449,8 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
     else if (c > up) setups.push({ side: "long", core: `Breakout above the last ${lookbackMin} minutes' high ${fmt(up)}`, level: up });
     if (orb && c < orb.low && s.close[i - 1]! >= orb.low) setups.push({ side: "short", core: `Opening-range breakdown below ${fmt(orb.low)}`, level: orb.low });
     else if (c < lo) setups.push({ side: "short", core: `Breakdown below the last ${lookbackMin} minutes' low ${fmt(lo)}`, level: lo });
+    seen(ctx.diag, sym, c, rv, efficiencyRatio(s, i), rs, v, at, setups.length ? "setup" : "noBreakout");
+    if (!setups.length) tally(ctx.diag, "noBreakout");
 
     for (const { side, core, level } of setups) {
       const long = side === "long";
@@ -435,6 +468,13 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
       const news = newsEvent(t);
       if (news) fails.push("newsEvent");
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+      if (ctx.diag) {
+        ctx.diag.setups++;
+        for (const f of fails) tally(ctx.diag, f);
+        if (fails.length === 1) ctx.diag.oneAway++;
+        const co = ctx.diag.coins.get(sym);
+        if (co) co.verdict = fails.length ? fails.join("+") : "opened";
+      }
 
       // Stop: beyond the breakout level or 1.5 ATR, whichever is closer to price (a failed breakout gets out fast).
       const atrStop = long ? c - p.stopAtr! * at : c + p.stopAtr! * at;
@@ -474,6 +514,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
         `Price ${long ? "above" : "below"} VWAP, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}. ` +
         `Stop ${fmt(stop)}, target ${fmt(target)} (${p.targetR}R), out within ${((p.maxHoldBars ?? 36) * 5) / 60} hours.`;
       const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "market", time: t, stop, target, reason, readings });
+      if (opened && ctx.diag) ctx.diag.opened++;
       if (opened) break;
     }
   }

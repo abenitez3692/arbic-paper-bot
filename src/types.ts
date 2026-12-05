@@ -110,6 +110,34 @@ export interface EquityPoint {
   equity: number;
 }
 
+export interface CoinReading {
+  symbol: string;
+  price: number;
+  /** Bar volume vs its 20-bar average (rule: at least minRelVol, or spikeRelVol for momentum). */
+  relVol: number;
+  /** Trend straightness 0 to 1 (rule: at least 0.12, below that counts as choppy). */
+  trend: number;
+  rsi: number;
+  /** Distance from VWAP in ATRs (VWAP setups need a touch within vwapTouchAtr). */
+  vwapAtr: number;
+  verdict: string;
+}
+
+export interface CheckDiag {
+  at: number;
+  /** "own" = its own market, "crypto shift" = trading crypto while its market is closed, "closed" = nothing to trade. */
+  mode: "own" | "crypto shift" | "closed";
+  pricesOk: number;
+  pricesOf: number;
+  bars: number;
+  setups: number;
+  oneAway: number;
+  opened: number;
+  blocks: Record<string, number>;
+  coins: CoinReading[];
+  note: string;
+}
+
 export interface AccountState {
   id: string;
   mode: RunMode;
@@ -135,6 +163,8 @@ export interface AccountState {
   seq: number;
   /** Today's "sticky note": the symbols the fast stock account is allowed to trade. */
   watchlist: { day: string; symbols: string[]; scores?: Record<string, number> };
+  /** What the last check saw: bars checked, setups found, what blocked them, and each coin's readings vs the rules. */
+  lastCheck?: CheckDiag;
   /** Beat-the-market score: the price of the benchmark (BTC-USD or SPY) when this account started, and now. */
   bench?: { symbol: string; startPrice: number; startAt: number; lastPrice: number; lastAt: number };
 }

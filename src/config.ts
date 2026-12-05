@@ -46,18 +46,19 @@ export interface AccountConfig {
   startingBalance: number;
   fees: FeeModel;
   allowShort: boolean;
-  /** Plain-English note on whether this account's trades could be copied with $100 at Coinbase (crypto) or Alpaca (stocks, options). */
+  /** Plain-English note on whether this account's trades could be copied with $100 at Alpaca (crypto, stocks, options). */
   robinhoodNote: string;
   /** "quick" accounts hold minutes to hours; the "control" keeps longer holds to test whether they earn more. */
   role: "quick" | "control";
 }
 
-// Coinbase Advanced, US entry tier (under $10K 30-day volume): 0.50% maker, 0.90% taker, in effect since Sep 16, 2026.
-// Source: CryptoDaily, "Coinbase Advanced lowers trading fees" (Sep 2026), citing Coinbase's announcement. Coinbase's own
-// fee page could not be opened from here, so check it in Coinbase before trading real money.
-const COINBASE_CRYPTO: FeeModel = {
-  makerPct: 0.005,
-  takerPct: 0.009,
+// Alpaca crypto spot, Tier 1 (under $100K 30-day crypto volume): 0.15% maker, 0.25% taker, charged on what you receive.
+// Source: Alpaca's "Crypto Spot Trading Fees" docs page (docs.alpaca.markets/docs/crypto-fees, last modified Nov 24, 2026; read Dec 5, 2026).
+// All eight coins the bot trades have USD pairs at Alpaca (Alpaca support, "What cryptocurrencies does Alpaca currently support", Mar 2026).
+// Prices still come from Coinbase's free public feed; Alpaca's fills can differ slightly from Coinbase's price.
+const ALPACA_CRYPTO: FeeModel = {
+  makerPct: 0.0015,
+  takerPct: 0.0025,
   // Realistic fills: half-spread of 0.06% (BTC and ETH are tighter, XRP and DOGE wider) plus 0.10% slippage on stops and other market exits.
   slippagePct: 0.001,
   spreadPct: 0.0006,
@@ -65,7 +66,7 @@ const COINBASE_CRYPTO: FeeModel = {
   secFeeRate: 0,
   catPerShare: 0,
   roundDailyUp: false,
-  // Coinbase spot can't short; borrow modeled on a typical exchange margin rollover (~0.02% per 4 hours), paper only.
+  // Alpaca crypto can't short or use margin; borrow modeled on a typical exchange margin rollover (~0.02% per 4 hours), paper only.
   shortBorrowAnnual: 0.0002 * 6 * 365,
   settlesNextDay: false,
 };
@@ -104,7 +105,7 @@ const ALPACA_OPTIONS: FeeModel = {
 };
 
 const NO_SHORT_CARRY =
-  "Short trades here are paper only: shorting stocks needs a margin account with at least $2,000, and Coinbase spot trading can't short. Long trades carry over.";
+  "Short trades here are paper only: shorting stocks needs a margin account with at least $2,000, and Alpaca crypto can't short. Long trades carry over.";
 
 export const ACCOUNTS: AccountConfig[] = [
   {
@@ -114,7 +115,7 @@ export const ACCOUNTS: AccountConfig[] = [
     strategy: "vwap_intraday",
     universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD"],
     startingBalance: 100,
-    fees: COINBASE_CRYPTO,
+    fees: ALPACA_CRYPTO,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
     role: "quick",
@@ -126,7 +127,7 @@ export const ACCOUNTS: AccountConfig[] = [
     strategy: "momentum_intraday",
     universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD"],
     startingBalance: 100,
-    fees: COINBASE_CRYPTO,
+    fees: ALPACA_CRYPTO,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
     role: "quick",

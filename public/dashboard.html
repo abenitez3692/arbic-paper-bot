@@ -147,6 +147,7 @@ table.sh tfoot td{font-weight:700;border-top:1px solid #33507f;border-bottom:0}
 @media (max-width:900px){.grid2{grid-template-columns:1fr}.parts .row{grid-template-columns:110px 1fr 40px}}
 @media (max-width:1100px){.split{grid-template-columns:1fr}.c2{display:none}}
 @media (max-width:640px){.c3{display:none}.tape{grid-template-columns:repeat(3,1fr)}.tape .v{font-size:16px}.tape .c.big{grid-column:span 3}.tape .c.big .v{font-size:24px}main{padding:8px}.panel.sheet{padding:8px}th,td{padding:5px 5px;font-size:12px}}
+.checknote div{display:flex;gap:8px;flex-wrap:wrap;margin:3px 0;font-size:12.5px}.checknote div b{min-width:150px}.checknote .cn-h{font-weight:600;margin-bottom:4px}.checknote .good{color:var(--good,#3ecf8e)}
 </style>
 </head>
 <body>
@@ -163,6 +164,7 @@ table.sh tfoot td{font-weight:700;border-top:1px solid #33507f;border-bottom:0}
 </header>
 <main>
   <div id="bt-note" class="note" style="display:none"></div>
+  <div id="check-note" class="note checknote" style="display:none"></div>
   <div class="tape glass" id="kpis"></div>
 
   <section class="panel glass sheet">
@@ -252,6 +254,28 @@ async function load() {
   render();
 }
 
+const BLOCK_WORDS = {
+  noVwapTest: "price didn't test VWAP", noBreakout: "no breakout to a new 1-hour high or low",
+  marketBias: "Bitcoin's direction didn't agree", marketAgainst: "Bitcoin trending the other way",
+  keyLevel: "wrong side of the prior close", emaTrend: "short-term trend (9 vs 20 EMA) didn't agree",
+  relVolume: "volume too low", noVolumeSpike: "no volume spike (needs 2x average)", rsiBand: "RSI outside its range",
+  overextended: "RSI too stretched", tooStretched: "too far from VWAP to chase", vwapSide: "wrong side of VWAP",
+  choppy: "choppy market", newsEvent: "big news event", shortsDisabled: "shorts off",
+  selVolume: "volume below the strict test", selTrend: "trend not strong enough", selHourTrend: "1-hour trend didn't agree",
+  dailyLossLimit: "daily loss limit hit", lossStreak: "loss streak pause", maxOpenPositions: "already at max open trades",
+  againstDaysMove: "against the day's move", notEnoughCash: "not enough cash",
+};
+const blockWord = (k) => BLOCK_WORDS[k] || k;
+function checkLine(a) {
+  const c = a.lastCheck;
+  if (!c) return `<div><b>${esc(a.name)}</b><span>Waiting for its first check.</span></div>`;
+  if (c.mode === "closed") return `<div><b>${esc(a.name)}</b><span>${ago(c.at)} · ${esc(c.note)}</span></div>`;
+  const top = Object.entries(c.blocks || {}).slice(0, 3).map(([k, n]) => `${blockWord(k)} (${n})`).join(", ");
+  const where = c.mode === "crypto shift" ? "trading crypto while its market is closed · " : "";
+  const verdict = c.opened ? `<b class="good">${c.opened} trade${c.opened > 1 ? "s" : ""} opened</b>` : (c.bars ? `no trade${top ? ": most often " + top : ""}` : esc(c.note));
+  return `<div><b>${esc(a.name)}</b><span>${ago(c.at)} · ${where}prices ${c.pricesOk} of ${c.pricesOf} · ${c.bars} coin-bars checked · ${c.setups} setups, ${c.oneAway} one rule away · ${verdict}</span></div>`;
+}
+
 function render() {
   if (!data) return;
   const accts = data.accounts;
@@ -269,6 +293,9 @@ function render() {
   if (!live) { bt.style.display = "block"; bt.textContent = data.backtestMeta ? `${data.backtestMeta.note} Ran ${when(data.backtestMeta.ranAt)}; covers ${when(data.backtestMeta.from)} to ${when(data.backtestMeta.to)}.` : "The 30-day test hasn't run yet. It runs by itself right after the first live check."; }
   else if (!h.lastTickAt) { bt.style.display = "block"; bt.textContent = "Just switched on. The first price check lands within " + data.checkEveryMinutes + " minutes, then numbers start moving."; }
   else { bt.style.display = "none"; }
+  const cn = $("check-note");
+  if (live && h.lastTickAt) { cn.style.display = "block"; cn.innerHTML = `<div class="cn-h">Last check: what the bot saw</div>` + accts.map(checkLine).join(""); }
+  else cn.style.display = "none";
   const allPos = accts.flatMap((a) => a.positions.map((p) => ({...p, _acct:a.id, _home:a.market})));
   const inTrades = allPos.reduce((x,p) => x + posValue(p), 0);
   const openPnl = allPos.reduce((x,p) => x + posPnl(p), 0);
@@ -284,7 +311,7 @@ function render() {
     cell("","Open P&amp;L", `<span class="${cls(openPnl)}">${signed(openPnl)}</span>`, `${allPos.length} open`),
     cell("","In trades", money(inTrades), total ? Math.round((inTrades/total)*100) + "% of money" : "—"),
     cell("","Win rate", trades ? Math.round((wins/trades)*100) + "%" : "—", `${wins} of ${trades} won`),
-    cell("","Fees paid", money(fees), "Coinbase & Alpaca"),
+    cell("","Fees paid", money(fees), "Alpaca"),
     cell("","Withdrawn", money(withdrawn), "paper only"),
     cell("", live ? "Running" : "Test", live ? (h.uptimeMs/86400000).toFixed(1) + "d" : "30d", live ? `${h.ticks} checks` : "simulated"),
   ].join("");

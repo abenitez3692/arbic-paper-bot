@@ -89,7 +89,7 @@ export function rawFee(cfg: AccountConfig, notional: number, qty: number, style:
 }
 
 /**
- * Fee actually charged for a fill. Coinbase charges each fill exactly. Alpaca adds up the day's pass-through fees and
+ * Fee actually charged for a fill. Crypto fees are charged on each fill exactly. Alpaca adds up the day's pass-through fees and
  * rounds the total up to the next cent, so this charges only the part of today's rounded-up total not yet charged.
  */
 function chargeFee(a: AccountState, cfg: AccountConfig, notional: number, qty: number, style: "limit" | "market", market: string, selling: boolean, time: number): number {

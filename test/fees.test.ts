@@ -8,12 +8,14 @@ const cfg = (id: string) => ACCOUNTS.find((a) => a.id === id)!;
 const readings = {} as Readings;
 const T = Date.UTC(2026, 11, 8, 15, 0); // Tue Dec 8 2026, 10:00 AM New York
 
-test("crypto pays Coinbase Advanced entry-tier fees: 0.50% maker, 0.90% taker", () => {
-  const c = cfg("crypto-fast");
-  assert.equal(c.fees.makerPct, 0.005);
-  assert.equal(c.fees.takerPct, 0.009);
-  assert.ok(Math.abs(rawFee(c, 100, 1, "limit", "crypto", false) - 0.5) < 1e-9);
-  assert.ok(Math.abs(rawFee(c, 100, 1, "market", "crypto", true) - 0.9) < 1e-9);
+test("crypto pays Alpaca Tier 1 fees: 0.15% maker, 0.25% taker", () => {
+  for (const id of ["crypto-fast", "crypto-momentum"]) {
+    const c = cfg(id);
+    assert.equal(c.fees.makerPct, 0.0015);
+    assert.equal(c.fees.takerPct, 0.0025);
+    assert.ok(Math.abs(rawFee(c, 100, 1, "limit", "crypto", false) - 0.15) < 1e-9);
+    assert.ok(Math.abs(rawFee(c, 100, 1, "market", "crypto", true) - 0.25) < 1e-9);
+  }
 });
 
 test("stocks pay Alpaca pass-through fees: SEC on sells, CAT both sides, no commission", () => {
@@ -48,6 +50,6 @@ test("crypto fills are charged exactly, with no daily rounding", () => {
   const a = newAccount(c, "live", T);
   const p = openPosition(a, { cfg: c, symbol: "BTC-USD", side: "long", qty: 0.0001, price: 100000, style: "limit", time: T, stop: 99000, target: 102000, reason: "test", readings })!;
   assert.ok(p);
-  // $10 x (1 + 0.06% half-spread) x 0.50%
-  assert.ok(Math.abs(p.feesPaid - 10 * 1.0006 * 0.005) < 1e-6);
+  // $10 x (1 + 0.06% half-spread) x 0.15%
+  assert.ok(Math.abs(p.feesPaid - 10 * 1.0006 * 0.0015) < 1e-6);
 });
