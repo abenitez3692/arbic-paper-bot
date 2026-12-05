@@ -284,7 +284,7 @@ function render() {
     cell("","Open P&amp;L", `<span class="${cls(openPnl)}">${signed(openPnl)}</span>`, `${allPos.length} open`),
     cell("","In trades", money(inTrades), total ? Math.round((inTrades/total)*100) + "% of money" : "—"),
     cell("","Win rate", trades ? Math.round((wins/trades)*100) + "%" : "—", `${wins} of ${trades} won`),
-    cell("","Fees paid", money(fees), "Robinhood-style"),
+    cell("","Fees paid", money(fees), "Coinbase & Alpaca"),
     cell("","Withdrawn", money(withdrawn), "paper only"),
     cell("", live ? "Running" : "Test", live ? (h.uptimeMs/86400000).toFixed(1) + "d" : "30d", live ? `${h.ticks} checks` : "simulated"),
   ].join("");
@@ -736,7 +736,7 @@ function renderView() {
         <div class="lbl">When it enters</div><ul>${r.entries.map((x) => `<li>${f(x)}</li>`).join("")}</ul>
         <div class="lbl">When it exits</div><ul>${r.exits.map((x) => `<li>${f(x)}</li>`).join("")}</ul>
         <div class="lbl">Risk limits</div><ul>${r.risk.map((x) => `<li>${f(x)}</li>`).join("")}</ul>
-        <div class="lbl">Approximations and Robinhood notes</div><ul>${r.approximated.map((x) => `<li>${f(x)}</li>`).join("")}</ul>
+        <div class="lbl">Approximations and broker notes</div><ul>${r.approximated.map((x) => `<li>${f(x)}</li>`).join("")}</ul>
         <div class="lbl">Sources</div><ul>${r.sources.map((x) => `<li class="muted">${esc(x)}</li>`).join("")}</ul>`; }).join("")}</div>`;
   } else if (tab === "health") {
     const h = data.health;

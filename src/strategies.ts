@@ -68,7 +68,7 @@ export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, s
   const scale = vol * drawdownScale(a).scale;
   let notional = (eq * riskPct * scale * entry) / risk;
   notional = Math.min(notional, eq * maxPositionPct, buyingPower(a, t) * 0.97);
-  if (notional < 1) return 0; // Robinhood's $1 minimum for fractional / crypto orders
+  if (notional < 1) return 0; // $1 minimum order: Alpaca fractional shares and Coinbase small orders
   return Math.floor((notional / entry) * 1e6) / 1e6;
 }
 

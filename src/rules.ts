@@ -41,12 +41,12 @@ export const RULES: RuleSheet[] = [
       "Stops and targets are checked on every live Coinbase price, not just every 5 minutes.",
     ],
     risk: ["Each trade risks {riskPct}% of the account if the stop is hit, and uses at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
-    approximated: ["Shorts are paper only: Robinhood Crypto can't short. Long trades carry over."],
+    approximated: ["Shorts are paper only: Coinbase spot trading can't short. Long trades carry over."],
     sources: [
       "VWAP as the institutional benchmark price: Berkowitz, Logue & Noser, 'The Total Cost of Transactions on the NYSE', Journal of Finance, 1988.",
       "Trading pullbacks to VWAP with the trend: Brian Shannon, 'Maximum Trading Gains with Anchored VWAP', 2023.",
       "Sizing by risk and R-multiples: Van K. Tharp, 'Trade Your Way to Financial Freedom'.",
-      "Fees: Robinhood Crypto tier 1, 0.50% maker / 0.95% taker.",
+      "Fees: Coinbase Advanced US entry tier (under $10K a month), 0.50% maker / 0.90% taker since Sep 16, 2026, as reported by CryptoDaily; Coinbase's own fee page couldn't be opened from here, so confirm it in Coinbase before trading real money.",
     ],
   },
   {
@@ -65,8 +65,8 @@ export const RULES: RuleSheet[] = [
       "Time stop: out after 3 hours, no matter what.",
     ],
     risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
-    approximated: ["Shorts are paper only: Robinhood Crypto can't short. Long trades carry over."],
-    sources: ["Breakouts on volume: William O'Neil, 'How to Make Money in Stocks' (volume confirms a breakout).", "Fees: Robinhood Crypto tier 1, 0.50% maker / 0.95% taker. Quick trades pay these often, so the 30-day test shows whether the moves are big enough to cover them."],
+    approximated: ["Shorts are paper only: Coinbase spot trading can't short. Long trades carry over."],
+    sources: ["Breakouts on volume: William O'Neil, 'How to Make Money in Stocks' (volume confirms a breakout).", "Fees: Coinbase Advanced US entry tier (under $10K a month), 0.50% maker / 0.90% taker since Sep 16, 2026, as reported by CryptoDaily; Coinbase's own fee page couldn't be opened from here, so confirm it in Coinbase before trading real money. Quick trades pay these often, so the 30-day test shows whether the moves are big enough to cover them."],
   },
   {
     accountId: "stocks-fast",
@@ -83,9 +83,9 @@ export const RULES: RuleSheet[] = [
       "Shawn picks names by catalysts (news, earnings day 2-3, short interest) and draws his own key levels. The bot can't read news, so it uses gap x volume to find stocks in play and yesterday's close as the key level.",
       "'Feel of the market' is approximated by QQQ versus its VWAP and yesterday's close.",
       "Overnight prices come from the free Yahoo feed. If it has no overnight stock prices, the account trades crypto overnight instead (see below).",
-      "Shorts are paper only: Robinhood needs a margin account with $2,000 to short.",
+      "Shorts are paper only: shorting stocks needs a margin account with at least $2,000.",
     ],
-    sources: ["tradertvshawn's public posts on X (sticky-note watchlist, VWAP, hold until momentum changes).", "Brian Shannon, 2023.", "Robinhood: $0 commissions; SEC fee waived on sales of $500 or less."],
+    sources: ["tradertvshawn's public posts on X (sticky-note watchlist, VWAP, hold until momentum changes).", "Brian Shannon, 2023.", "Fees: Alpaca Clearing Brokerage Fee Schedule (Nov 17, 2026): $0 commission, SEC fee $0.0000206 x sale value on sells, CAT fee $0.000003 per share on buys and sells, FINRA TAF $0. Alpaca rounds each day's total up to the next cent."],
   },
   {
     accountId: "stocks-momentum",
@@ -104,8 +104,8 @@ export const RULES: RuleSheet[] = [
       "Out after 3 hours, and always flat by 3:55 PM: never held overnight.",
     ],
     risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
-    approximated: ["Real traders pick movers from news and pre-market scanners. The bot can't read news, so it ranks a fixed list of fast movers by their move since yesterday's close.", "Shorts are paper only: Robinhood needs $2,000 in margin to short."],
-    sources: ["Opening-range breakout: Toby Crabel, 'Day Trading with Short Term Price Patterns and Opening Range Breakout', 1990.", "Robinhood: $0 commissions; SEC fee waived on sales of $500 or less."],
+    approximated: ["Real traders pick movers from news and pre-market scanners. The bot can't read news, so it ranks a fixed list of fast movers by their move since yesterday's close.", "Shorts are paper only: shorting stocks needs a margin account with at least $2,000."],
+    sources: ["Opening-range breakout: Toby Crabel, 'Day Trading with Short Term Price Patterns and Opening Range Breakout', 1990.", "Fees: Alpaca Clearing Brokerage Fee Schedule (Nov 17, 2026): $0 commission, SEC fee $0.0000206 x sale value on sells, CAT fee $0.000003 per share on buys and sells, FINRA TAF $0. Alpaca rounds each day's total up to the next cent."],
   },
   {
     accountId: "options",
@@ -121,9 +121,9 @@ export const RULES: RuleSheet[] = [
     approximated: [
       "Live prices come from Cboe's free feed, which is 15 minutes delayed.",
       "Backtest option prices are MODELED (Black-Scholes from realized volatility plus a 5% spread), because free historical option quotes don't exist.",
-      "Robinhood needs options Level 2 approval to buy calls and puts. Fee: $0.04 per contract.",
+      "Buying calls and puts needs options approval on the Alpaca account. Fees per contract, buys and sells: Options Regulatory Fee $0.015 + OCC clearing $0.025 + CAT $0.0003, plus the SEC fee on sales. $0 commission for retail traders.",
     ],
-    sources: ["Robinhood options fees and approval levels.", "Black-Scholes pricing model (1973)."],
+    sources: ["Alpaca Clearing Brokerage Fee Schedule, revised Nov 17, 2026.", "Black-Scholes pricing model (1973)."],
   },
 ];
 

@@ -2,7 +2,7 @@
 // PAPER ONLY. Every "fill" here is an entry in a JSON file. Nothing is ever sent to a broker or exchange.
 import type { AccountConfig } from "./config.ts";
 import type { AccountState, Position, Readings, RunMode, Side, Trade, OptionContractRef } from "./types.ts";
-import { dayKey, DAY, HOUR } from "./time.ts";
+import { dayKey, stockSessionKey, DAY, HOUR } from "./time.ts";
 import { round } from "./indicators.ts";
 
 export function newAccount(cfg: AccountConfig, mode: RunMode, now: number): AccountState {
@@ -78,9 +78,39 @@ export interface FillSpec {
   strategyId?: string;
 }
 
-function feeFor(cfg: AccountConfig, notional: number, qty: number, style: "limit" | "market", market: string): number {
-  if (market === "option") return round(cfg.fees.perContract * qty, 4);
-  return round(notional * (style === "limit" ? cfg.fees.makerPct : cfg.fees.takerPct), 6);
+/** Fee for one fill before any daily rounding: commission plus pass-through fees. */
+export function rawFee(cfg: AccountConfig, notional: number, qty: number, style: "limit" | "market", market: string, selling: boolean): number {
+  const f = cfg.fees;
+  const shares = market === "option" ? qty * 100 : qty;
+  const commission = market === "option" ? f.perContract * qty : notional * (style === "limit" ? f.makerPct : f.takerPct);
+  const sec = selling ? notional * (f.secFeeRate ?? 0) : 0;
+  const cat = shares * (f.catPerShare ?? 0);
+  return commission + sec + cat;
+}
+
+/**
+ * Fee actually charged for a fill. Coinbase charges each fill exactly. Alpaca adds up the day's pass-through fees and
+ * rounds the total up to the next cent, so this charges only the part of today's rounded-up total not yet charged.
+ */
+function chargeFee(a: AccountState, cfg: AccountConfig, notional: number, qty: number, style: "limit" | "market", market: string, selling: boolean, time: number): number {
+  const raw = rawFee(cfg, notional, qty, style, market, selling);
+  if (!cfg.fees.roundDailyUp || market === "crypto") return round(raw, 6);
+  const day = stockSessionKey(time);
+  if (!a.regFees || a.regFees.day !== day) a.regFees = { day, accrued: 0, charged: 0 };
+  a.regFees.accrued += raw;
+  const due = Math.ceil(round(a.regFees.accrued * 100, 6)) / 100;
+  const fee = round(Math.max(0, due - a.regFees.charged), 6);
+  a.regFees.charged = round(a.regFees.charged + fee, 6);
+  return fee;
+}
+
+/** What a fill's fee would be, for checking buying power before committing (no state change). */
+function previewFee(a: AccountState, cfg: AccountConfig, notional: number, qty: number, style: "limit" | "market", market: string, selling: boolean, time: number): number {
+  const copy = a.regFees ? { ...a.regFees } : undefined;
+  const fee = chargeFee(a, cfg, notional, qty, style, market, selling, time);
+  if (copy) a.regFees = copy;
+  else delete a.regFees;
+  return fee;
 }
 
 function slip(cfg: AccountConfig, price: number, side: Side, opening: boolean, style: "limit" | "market"): number {
@@ -97,12 +127,14 @@ export function openPosition(a: AccountState, f: FillSpec): Position | null {
   const m = f.cfg.market === "option" ? 100 : 1;
   const px = slip(f.cfg, f.price, f.side, true, f.style);
   const notional = f.qty * px * m;
-  const fee = feeFor(f.cfg, notional, f.qty, f.style, f.cfg.market);
+  const selling = f.side === "short"; // a short sale is a sell
   if (!(f.qty > 0) || !(notional > 0)) return null;
+  const fee = previewFee(a, f.cfg, notional, f.qty, f.style, f.cfg.market, selling, f.time);
   // No leverage: total exposure after this trade may not exceed equity, and the cash must be there now.
   const exposure = a.positions.reduce((s, p) => s + p.qty * p.entryPrice * multiplier(p), 0);
   if (exposure + notional > equity(a) + 1e-9) return null;
   if (notional + fee > buyingPower(a, f.time) + 1e-9) return null;
+  chargeFee(a, f.cfg, notional, f.qty, f.style, f.cfg.market, selling, f.time);
   a.cash = round(a.cash - notional - fee, 6);
   const pos: Position = {
     id: `${a.id}-${a.mode}-${++a.seq}`,
@@ -131,7 +163,7 @@ export function openPosition(a: AccountState, f: FillSpec): Position | null {
   return pos;
 }
 
-/** Charges borrow cost on open shorts up to `now` (Robinhood-style: annual rate / 360 per day). */
+/** Charges borrow cost on open shorts up to `now` (broker-style: annual rate / 360 per day). */
 export function accrueBorrow(cfg: AccountConfig, a: AccountState, now: number): void {
   for (const p of a.positions) {
     if (p.side !== "short" || cfg.fees.shortBorrowAnnual <= 0) continue;
@@ -160,7 +192,7 @@ export function closePosition(
   const m = multiplier(p);
   const px = slip(cfg, rawPrice, p.side, false, style);
   const value = positionValue(p, px);
-  const exitFee = feeFor(cfg, p.qty * px * m, p.qty, style, p.market);
+  const exitFee = chargeFee(a, cfg, p.qty * px * m, p.qty, style, p.market, p.side === "long", time);
   a.cash = round(a.cash + value - exitFee, 6);
   if (cfg.fees.settlesNextDay) a.unsettled.push({ amount: Math.max(0, value - exitFee), settlesAt: nextBusinessDayMs(time) });
   a.positions = a.positions.filter((x) => x.id !== p.id);

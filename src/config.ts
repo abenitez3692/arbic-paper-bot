@@ -23,8 +23,14 @@ export interface FeeModel {
   slippagePct: number;
   /** Half the bid-ask spread as a fraction of price: every fill pays it, limit fills included. */
   spreadPct: number;
-  /** Per options contract, each side. */
+  /** Per options contract, each side (exchange and clearing pass-through fees). */
   perContract: number;
+  /** SEC fee as a fraction of the sale value, charged on sells only (long exits and short entries). */
+  secFeeRate: number;
+  /** CAT fee per executed equivalent share, buys and sells (an options contract counts as 100 shares). */
+  catPerShare: number;
+  /** Broker adds up each trading day's pass-through fees and rounds the total up to the next cent (Alpaca). */
+  roundDailyUp: boolean;
   /** Annual borrow cost for short positions, as a fraction (paper only). */
   shortBorrowAnnual: number;
   /** Cash from stock and option sales settles the next business day in a cash account. */
@@ -40,52 +46,65 @@ export interface AccountConfig {
   startingBalance: number;
   fees: FeeModel;
   allowShort: boolean;
-  /** Plain-English note on whether this account's trades could be copied on Robinhood with $100. */
+  /** Plain-English note on whether this account's trades could be copied with $100 at Coinbase (crypto) or Alpaca (stocks, options). */
   robinhoodNote: string;
   /** "quick" accounts hold minutes to hours; the "control" keeps longer holds to test whether they earn more. */
   role: "quick" | "control";
 }
 
-// Robinhood Crypto exchange-routing, tier 1 (under $10K 30-day volume): 0.50% maker, 0.95% taker.
-// Source: robinhood.com/us/en/support/articles/crypto-fee-tiers (checked 2026-12-05).
-const ROBINHOOD_CRYPTO: FeeModel = {
+// Coinbase Advanced, US entry tier (under $10K 30-day volume): 0.50% maker, 0.90% taker, in effect since Sep 16, 2026.
+// Source: CryptoDaily, "Coinbase Advanced lowers trading fees" (Sep 2026), citing Coinbase's announcement. Coinbase's own
+// fee page could not be opened from here, so check it in Coinbase before trading real money.
+const COINBASE_CRYPTO: FeeModel = {
   makerPct: 0.005,
-  takerPct: 0.0095,
+  takerPct: 0.009,
   // Realistic fills: half-spread of 0.06% (BTC and ETH are tighter, XRP and DOGE wider) plus 0.10% slippage on stops and other market exits.
   slippagePct: 0.001,
   spreadPct: 0.0006,
   perContract: 0,
-  // Robinhood Crypto has no shorting; borrow modeled on a typical exchange margin rollover (~0.02% per 4 hours).
+  secFeeRate: 0,
+  catPerShare: 0,
+  roundDailyUp: false,
+  // Coinbase spot can't short; borrow modeled on a typical exchange margin rollover (~0.02% per 4 hours), paper only.
   shortBorrowAnnual: 0.0002 * 6 * 365,
   settlesNextDay: false,
 };
 
-// Robinhood stocks: $0 commission. SEC fee is waived on sales of $500 or less and FINRA TAF is paused Oct-Dec 2026,
-// so a $100 account pays no per-trade fees. Slippage is assumed on market-style fills.
-const ROBINHOOD_STOCKS: FeeModel = {
+// Alpaca (Trading API), from the Alpaca Clearing Brokerage Fee Schedule revised Nov 17, 2026:
+// $0 commission on stocks. Pass-through fees: SEC fee $0.0000206 x sale value (sells only), FINRA TAF $0,
+// CAT fee $0.000003 per share (buys and sells). Alpaca adds a day's fees up and rounds the total up to the next cent.
+const ALPACA_STOCKS: FeeModel = {
   makerPct: 0,
   takerPct: 0,
   // Realistic fills: half-spread of 0.02% on these large, busy stocks plus 0.05% slippage on market exits.
   slippagePct: 0.0005,
   spreadPct: 0.0002,
   perContract: 0,
-  shortBorrowAnnual: 0.02, // easy-to-borrow large caps; Robinhood charges a variable rate / 360 per day
+  secFeeRate: 0.0000206,
+  catPerShare: 0.000003,
+  roundDailyUp: true,
+  shortBorrowAnnual: 0.02, // easy-to-borrow large caps; borrow charged at an annual rate / 360 per day
   settlesNextDay: true,
 };
 
-// Robinhood options: $0 commission, $0.04 per contract regulatory + clearing fees.
-const ROBINHOOD_OPTIONS: FeeModel = {
+// Alpaca options, same fee schedule: $0 commission for retail traders. Per contract, buys and sells:
+// Options Regulatory Fee $0.015 + OCC clearing fee $0.025 = $0.04, plus CAT $0.0003 (100 shares x $0.000003).
+// SEC fee $0.0000206 x sale value on sells. FINRA TAF $0. Daily total rounded up to the next cent.
+const ALPACA_OPTIONS: FeeModel = {
   makerPct: 0,
   takerPct: 0,
   slippagePct: 0,
   spreadPct: 0, // options already buy at the ask and sell at the bid
   perContract: 0.04,
+  secFeeRate: 0.0000206,
+  catPerShare: 0.000003,
+  roundDailyUp: true,
   shortBorrowAnnual: 0,
   settlesNextDay: true,
 };
 
 const NO_SHORT_CARRY =
-  "Short trades here are paper only: Robinhood needs a margin account with at least $2,000 to short stocks, and Robinhood Crypto doesn't short. Long trades carry over.";
+  "Short trades here are paper only: shorting stocks needs a margin account with at least $2,000, and Coinbase spot trading can't short. Long trades carry over.";
 
 export const ACCOUNTS: AccountConfig[] = [
   {
@@ -95,7 +114,7 @@ export const ACCOUNTS: AccountConfig[] = [
     strategy: "vwap_intraday",
     universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD"],
     startingBalance: 100,
-    fees: ROBINHOOD_CRYPTO,
+    fees: COINBASE_CRYPTO,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
     role: "quick",
@@ -107,7 +126,7 @@ export const ACCOUNTS: AccountConfig[] = [
     strategy: "momentum_intraday",
     universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD"],
     startingBalance: 100,
-    fees: ROBINHOOD_CRYPTO,
+    fees: COINBASE_CRYPTO,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
     role: "quick",
@@ -119,7 +138,7 @@ export const ACCOUNTS: AccountConfig[] = [
     strategy: "vwap_intraday",
     universe: ["SPY", "QQQ", "TQQQ", "NVDA", "TSLA", "AAPL", "AMD", "META", "AMZN", "GOOGL", "MSFT", "PLTR", "INTC", "SOFI", "IBIT"],
     startingBalance: 100,
-    fees: ROBINHOOD_STOCKS,
+    fees: ALPACA_STOCKS,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
     role: "quick",
@@ -132,7 +151,7 @@ export const ACCOUNTS: AccountConfig[] = [
     // Fast movers: high-volume names that make big daily moves, so the top gainers and losers come from here.
     universe: ["TSLA", "NVDA", "AMD", "PLTR", "SOFI", "COIN", "MSTR", "SMCI", "MARA", "HOOD", "RIVN", "NIO", "TQQQ", "SOXL", "META"],
     startingBalance: 100,
-    fees: ROBINHOOD_STOCKS,
+    fees: ALPACA_STOCKS,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
     role: "quick",
@@ -145,9 +164,9 @@ export const ACCOUNTS: AccountConfig[] = [
     // Underlyings cheap enough that one contract fits a $100 account.
     universe: ["F", "SOFI", "INTC", "AAL", "NIO", "SNAP", "T", "PLTR"],
     startingBalance: 100,
-    fees: ROBINHOOD_OPTIONS,
-    allowShort: false, // bearish view is expressed by BUYING puts, which Robinhood allows at Level 2
-    robinhoodNote: "Buying calls and puts carries over to Robinhood with Level 2 options approval.",
+    fees: ALPACA_OPTIONS,
+    allowShort: false, // bearish view is expressed by BUYING puts (options approval needed at the broker)
+    robinhoodNote: "Buying calls and puts carries over to Alpaca once options trading is approved on the account.",
     // The Control: keeps holding for days to weeks so longer holds can prove (or fail to prove) they earn more.
     // Options suit this best: their wide bid-ask spreads and 15-minute-delayed free quotes punish quick round trips.
     role: "control",

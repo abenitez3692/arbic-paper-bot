@@ -126,6 +126,8 @@ export interface AccountState {
   haltedReason: string | null;
   paramsVersion: number;
   lastPrices: Record<string, number>;
+  /** Pass-through fees of the current trading day (Alpaca rounds each day's total up to the next cent). */
+  regFees?: { day: string; accrued: number; charged: number };
   /** Sale proceeds not yet settled (cash account, next business day). */
   unsettled: { amount: number; settlesAt: number }[];
   /** Close time of the last bar processed, per symbol / step stream. */
