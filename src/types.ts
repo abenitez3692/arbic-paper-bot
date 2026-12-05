@@ -1,0 +1,191 @@
+// Shared types. PAPER ONLY: nothing in this project places, routes or sends a real order.
+
+export type Market = "crypto" | "stock" | "option";
+export type Side = "long" | "short";
+export type RunMode = "live" | "backtest";
+
+/** One price bar. `t` is the bar's open time in epoch milliseconds (UTC). */
+export interface Candle {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+/** Indicator readings captured at the moment a decision was made. */
+export type Readings = Record<string, number | string | boolean>;
+
+export interface OptionContractRef {
+  /** OCC-style symbol, e.g. F261218C00012000 */
+  occ: string;
+  underlying: string;
+  type: "call" | "put";
+  strike: number;
+  expiry: string; // YYYY-MM-DD
+  /** "quoted" = real delayed bid/ask from Cboe; "modeled" = Black-Scholes estimate (backtest or feed outage). */
+  pricing: "quoted" | "modeled";
+}
+
+export interface Position {
+  id: string;
+  symbol: string;
+  market: Market;
+  side: Side;
+  qty: number; // shares / coins / contracts (fractional allowed for stock & crypto)
+  entryPrice: number; // per share/coin, or per-contract premium per share for options
+  entryTime: number;
+  stop: number;
+  target: number | null;
+  initialRisk: number; // price distance entry -> stop at entry
+  entryReason: string;
+  entryReadings: Readings;
+  feesPaid: number;
+  borrowPaid: number;
+  lastBorrowAccrual: number;
+  breakevenArmed: boolean;
+  bestPrice: number; // most favourable price seen (for max favourable excursion)
+  worstPrice: number;
+  option?: OptionContractRef;
+  /** Which strategy opened it (lab strategies and the fast accounts' top-3 picks). Absent = the account's own rules. */
+  strategyId?: string;
+}
+
+export interface Trade {
+  id: string;
+  strategyId?: string;
+  accountId: string;
+  mode: RunMode;
+  symbol: string;
+  market: Market;
+  side: Side;
+  qty: number;
+  entryPrice: number;
+  exitPrice: number;
+  entryTime: number;
+  exitTime: number;
+  holdMinutes: number;
+  grossPnl: number;
+  fees: number;
+  borrowCost: number;
+  netPnl: number;
+  returnPct: number; // net P&L as % of capital used
+  rMultiple: number;
+  entryReason: string;
+  exitReason: string;
+  entryReadings: Readings;
+  exitReadings: Readings;
+  maxFavorablePct: number;
+  maxAdversePct: number;
+  paramsVersion: number;
+  carriesToRobinhood: boolean;
+  option?: OptionContractRef;
+}
+
+export interface CashFlow {
+  time: number;
+  kind: "deposit" | "withdrawal";
+  amount: number;
+  note: string;
+}
+
+export interface MissedSignal {
+  time: number;
+  accountId: string;
+  symbol: string;
+  side: Side;
+  /** The single rule that blocked an otherwise-valid setup. */
+  blockedBy: string;
+  price: number;
+  readings: Readings;
+  /** Filled in later: what would have happened with the account's normal stop and target. */
+  outcome?: "would_win" | "would_lose" | "flat";
+  outcomeR?: number;
+  resolvedAt?: number;
+}
+
+export interface EquityPoint {
+  t: number;
+  equity: number;
+}
+
+export interface AccountState {
+  id: string;
+  mode: RunMode;
+  startingBalance: number;
+  cash: number;
+  positions: Position[];
+  trades: Trade[];
+  cashFlows: CashFlow[];
+  missed: MissedSignal[];
+  equityCurve: EquityPoint[];
+  dayKey: string; // trading day the counters below belong to
+  dayStartEquity: number;
+  consecutiveLosses: number;
+  haltedReason: string | null;
+  paramsVersion: number;
+  lastPrices: Record<string, number>;
+  /** Sale proceeds not yet settled (cash account, next business day). */
+  unsettled: { amount: number; settlesAt: number }[];
+  /** Close time of the last bar processed, per symbol / step stream. */
+  lastProcessed: Record<string, number>;
+  seq: number;
+  /** Today's "sticky note": the symbols the fast stock account is allowed to trade. */
+  watchlist: { day: string; symbols: string[]; scores?: Record<string, number> };
+}
+
+export interface ParamChange {
+  version: number;
+  time: number;
+  accountId: string;
+  changed: Record<string, { from: number; to: number }>;
+  reason: string;
+  tuneBefore: Metrics;
+  tuneAfter: Metrics;
+  validateBefore: Metrics;
+  validateAfter: Metrics;
+  adopted: boolean;
+}
+
+export interface Metrics {
+  trades: number;
+  wins: number;
+  netPnl: number;
+  winRate: number;
+  maxDrawdownPct: number;
+  profitFactor: number;
+  score: number;
+}
+
+export interface Health {
+  /** When the bot first started (uptime is measured from here). */
+  startedAt: number;
+  /** When the current process started, and how many times it has restarted. */
+  lastRestartAt: number;
+  restarts: number;
+  lastTickAt: number;
+  ticks: number;
+  failedTicks: number;
+  lastErrors: { time: number; source: string; message: string }[];
+  feeds: Record<string, { ok: boolean; at: number; note: string }>;
+}
+
+export interface BotState {
+  schema: 1;
+  live: Record<string, AccountState>;
+  backtest: Record<string, AccountState> | null;
+  backtestMeta: { ranAt: number; from: number; to: number; note: string } | null;
+  params: Record<string, Record<string, number>>;
+  paramHistory: ParamChange[];
+  health: Health;
+  /** Last New York date each daily job ran, so a restart never runs a job twice. */
+  jobs: Record<string, string>;
+  /** Strategy lab: one paper account per GitHub strategy and market (live run). */
+  lab: Record<string, AccountState>;
+  /** The lab's 30-day backtest, and the ranking built from it. */
+  labBacktest: Record<string, AccountState> | null;
+  labRanking: import("./lab.ts").LabRanking | null;
+  /** Results of dashboard requests (withdrawals, re-runs) applied by the bot, newest first. */
+  requestLog: { at: number; kind: string; ok: boolean; message: string }[];
+}

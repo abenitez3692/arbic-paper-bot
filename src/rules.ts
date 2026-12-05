@@ -1,0 +1,135 @@
+// The rules in plain English, shown on the dashboard. Numbers in {braces} are filled in
+// from the account's current settings, so the page always matches what the bot actually does.
+
+export interface RuleSheet {
+  accountId: string;
+  title: string;
+  idea: string;
+  entries: string[];
+  exits: string[];
+  risk: string[];
+  approximated: string[];
+  sources: string[];
+}
+
+const COMMON_RISK = [
+  "Every account is paper money only. No order is ever sent anywhere.",
+  "No borrowing to trade bigger: total positions can never be worth more than the account.",
+  "Shorts set aside cash equal to the position and pay a daily borrow fee, like a real broker.",
+];
+
+const DAILY_STOP = "If the account is down {dailyLossPct}% on the day, or loses {maxConsecLosses} trades in a row, it stops opening trades until the next day.";
+
+export const RULES: RuleSheet[] = [
+  {
+    accountId: "crypto-fast",
+    title: "Crypto Fast: VWAP intraday",
+    idea: "Trade with the day's VWAP (the average price weighted by volume since midnight UTC). Buy dips that hold VWAP when Bitcoin is strong; short pops that fail at VWAP when Bitcoin is weak.",
+    entries: [
+      "Long setup: price dips to within {vwapTouchAtr} ATR of VWAP and closes above it, or crosses back above it.",
+      "Short setup: price pops to within {vwapTouchAtr} ATR of VWAP and closes below it, or crosses back below it.",
+      "All five checks must agree: Bitcoin on the same side of its VWAP and of yesterday's close (market bias); price on the right side of yesterday's close (key level); 9 EMA above 20 EMA for longs, below for shorts; volume at least {minRelVol}x its 20-bar average; RSI(14) between {rsiLongMin} and {rsiLongMax} for longs, {rsiShortMin} and {rsiShortMax} for shorts.",
+      "If exactly one check fails, the setup is logged as a missed opportunity and graded later.",
+    ],
+    exits: [
+      "Stop: {stopAtr} ATR beyond VWAP. Target: {targetR}x the risk.",
+      "At +1x risk the stop moves to the entry price (breakeven).",
+      "After breakeven, sell when momentum changes: price closes back across VWAP or the 9 EMA crosses the 20 EMA.",
+      "Time stop after {maxHoldBars} five-minute bars (6 hours).",
+      "Stops and targets are checked on every live Coinbase price, not just every 5 minutes.",
+    ],
+    risk: ["Each trade risks {riskPct}% of the account if the stop is hit, and uses at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
+    approximated: ["Shorts are paper only: Robinhood Crypto can't short. Long trades carry over."],
+    sources: [
+      "VWAP as the institutional benchmark price: Berkowitz, Logue & Noser, 'The Total Cost of Transactions on the NYSE', Journal of Finance, 1988.",
+      "Trading pullbacks to VWAP with the trend: Brian Shannon, 'Maximum Trading Gains with Anchored VWAP', 2023.",
+      "Sizing by risk and R-multiples: Van K. Tharp, 'Trade Your Way to Financial Freedom'.",
+      "Fees: Robinhood Crypto tier 1, 0.50% maker / 0.95% taker.",
+    ],
+  },
+  {
+    accountId: "crypto-trend",
+    title: "Crypto Trend: VWAP + breakout, 6-hour bars",
+    idea: "Catch the bigger crypto moves: buy breakouts above the last {channel} six-hour bars when price is above its {vwapPeriod}-bar VWAP, and short breakdowns below when it's under.",
+    entries: [
+      "Long: close above the highest high of the last {channel} bars, above the rolling VWAP, RSI not overextended.",
+      "Short: close below the lowest low of the last {channel} bars, below the rolling VWAP.",
+    ],
+    exits: ["Stop: {stopAtr} ATR from entry, then trails the {exitChannel}-bar low (longs) or high (shorts).", "Stops are also checked on every live Coinbase price."],
+    risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", ...COMMON_RISK],
+    approximated: ["Shorts are paper only: Robinhood Crypto can't short."],
+    sources: ["Channel breakouts: Richard Donchian; the Turtle rules in Curtis Faith, 'Way of the Turtle', 2007.", "Rolling VWAP as trend filter: Brian Shannon, 2023."],
+  },
+  {
+    accountId: "stocks-fast",
+    title: "Stocks Fast: VWAP intraday, sticky-note style",
+    idea: "tradertvshawn-style day trading: each morning pick the few stocks most in play, then trade only VWAP holds and rejections in the direction of the overall market.",
+    entries: [
+      "Sticky note: at the start of each trading day, rank the list by opening gap times first-15-minute volume versus normal, and keep the top {watchlistSize}.",
+      "Same five checks as Crypto Fast, with QQQ as the market-bias gauge and yesterday's close as the key level.",
+      "Trades the 23/5 stock hours (from Dec 6, 2026): Sunday 9:00 PM to Friday 8:00 PM ET, with a pause from 8:00 to 9:00 PM. VWAP resets at the start of each trading day (8:00 PM the evening before). No new trades from 7:30 to 9:15 PM. Fractional shares allowed.",
+    ],
+    exits: ["Same stop, target, breakeven and momentum exits as Crypto Fast.", "Everything is closed by 7:55 PM, before the daily pause. A trade is also closed after 6 hours.", "Stops and targets are checked on live quotes every 15 seconds."],
+    risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "Sale cash settles the next business day (cash account rules).", DAILY_STOP, ...COMMON_RISK],
+    approximated: [
+      "Shawn picks names by catalysts (news, earnings day 2-3, short interest) and draws his own key levels. The bot can't read news, so it uses gap x volume to find stocks in play and yesterday's close as the key level.",
+      "'Feel of the market' is approximated by QQQ versus its VWAP and yesterday's close.",
+      "Overnight prices come from the free Yahoo feed. If it has no overnight stock prices, the account trades crypto overnight instead (see below).",
+      "Shorts are paper only: Robinhood needs a margin account with $2,000 to short.",
+    ],
+    sources: ["tradertvshawn's public posts on X (sticky-note watchlist, VWAP, hold until momentum changes).", "Brian Shannon, 2023.", "Robinhood: $0 commissions; SEC fee waived on sales of $500 or less."],
+  },
+  {
+    accountId: "stocks-swing",
+    title: "Stocks Swing: VWAP trend pullback, daily",
+    idea: "Buy short dips in strong large caps and short pops in weak ones, holding a few days.",
+    entries: [
+      "Long: close above the 20-day VWAP, 50-day average above 200-day, and RSI(2) below {rsi2Long} (a sharp 1-2 day dip).",
+      "Short: close below the 20-day VWAP, 50-day below 200-day, RSI(2) above {rsi2Short}.",
+      "Each position uses {positionPct}% of the account. At most {maxOpen} open.",
+    ],
+    exits: ["Sell when price closes back across its 5-day average.", "Stop {stopAtr} ATR from entry, checked live every 15 seconds in market hours.", "Time stop after {maxHoldDays} trading days."],
+    risk: [...COMMON_RISK],
+    approximated: ["Shorts are paper only: Robinhood needs $2,000 in margin to short."],
+    sources: ["RSI(2) pullbacks: Larry Connors & Cesar Alvarez, 'Short Term Trading Strategies That Work', 2008.", "50/200-day trend filter: widely used long-term trend test."],
+  },
+  {
+    accountId: "options",
+    title: "Options: VWAP trend, one contract",
+    idea: "Buy one call when a cheap stock is trending up on the daily chart and above today's VWAP; buy one put when it's trending down and below.",
+    entries: [
+      "Daily trend: close above the 20-day VWAP with 9 EMA over 20 EMA (calls), or the reverse (puts).",
+      "Confirmation: price on the same side of today's VWAP. Checked every 30 minutes, 10:00 AM to 3:30 PM ET.",
+      "Contract: {minDte} to {maxDte} days out, delta {minDelta} to {maxDelta}, costs at most {maxPremiumPct}% of the account, tight spread, real open interest.",
+    ],
+    exits: ["Take profit at +{takeProfitPct}%, stop at -{stopLossPct}%.", "Sell with {exitDte} days left, before time decay speeds up.", "Sell if the daily trend flips."],
+    risk: ["Only buys calls and puts, so the most it can lose is what it paid.", "One contract at a time.", ...COMMON_RISK],
+    approximated: [
+      "Live prices come from Cboe's free feed, which is 15 minutes delayed.",
+      "Backtest option prices are MODELED (Black-Scholes from realized volatility plus a 5% spread), because free historical option quotes don't exist.",
+      "Robinhood needs options Level 2 approval to buy calls and puts. Fee: $0.04 per contract.",
+    ],
+    sources: ["Robinhood options fees and approval levels.", "Black-Scholes pricing model (1973)."],
+  },
+];
+
+/** Off-hours rule: each stock and options account trades crypto while its own market is closed. */
+const CRYPTO_SHIFT_OPTIONS =
+  "While the options market is closed (4:00 PM to 9:20 AM New York, and all weekend), this account trades crypto with the Crypto Fast rules and fees. Any crypto trade still open is closed at 9:20 AM so the account starts the day back in its own market. Market holidays are not counted as closed yet.";
+const CRYPTO_SHIFT_STOCKS =
+  "Stocks trade almost around the clock from Dec 6, 2026, so this account trades crypto only while stocks are closed: Friday 8:00 PM to Sunday 9:00 PM, and the 8:00 to 9:00 PM pause Monday to Thursday, with the Crypto Fast rules and fees. Any crypto trade still open is closed 10 minutes before stocks reopen. Market holidays are not counted as closed yet.";
+for (const r of RULES) {
+  if (r.accountId === "options") r.entries.push(CRYPTO_SHIFT_OPTIONS);
+  if (r.accountId === "stocks-fast" || r.accountId === "stocks-swing") r.entries.push(CRYPTO_SHIFT_STOCKS);
+}
+
+
+/** Fills {name} with the account's current setting (risk settings shown as percents). */
+export function fillRule(text: string, params: Record<string, number>): string {
+  const pctKeys = new Set(["riskPct", "maxPositionPct", "dailyLossPct", "positionPct", "maxPremiumPct", "takeProfitPct", "stopLossPct"]);
+  return text.replace(/\{(\w+)\}/g, (m, k: string) => {
+    const v = params[k];
+    if (v == null) return m;
+    return pctKeys.has(k) ? String(Math.round(v * 1000) / 10) : String(v);
+  });
+}

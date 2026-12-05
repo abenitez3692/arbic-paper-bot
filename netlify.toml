@@ -1,0 +1,9 @@
+[build]
+  publish = "site"
+  command = "node scripts/build-pages.mjs"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  node_bundler = "esbuild"

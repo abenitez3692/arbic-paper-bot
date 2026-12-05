@@ -1,0 +1,19 @@
+{
+  "name": "arbic-paper-trader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Paper-only (simulated) trading bot: five $100 accounts on live public market data. No broker connection, no real orders.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^10.0.0",
+    "@netlify/functions": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

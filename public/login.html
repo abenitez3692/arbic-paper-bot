@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper Bot · Sign in</title>
+<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#eaf1ff;display:grid;place-items:center;min-height:100vh;margin:0;background:radial-gradient(900px 500px at 20% -10%,rgba(76,201,255,.16),transparent 60%),radial-gradient(700px 400px at 110% 10%,rgba(255,107,181,.1),transparent 60%),#070b14}
+form{background:rgba(18,26,43,.8);border:1px solid #22304d;padding:30px;border-radius:18px;width:min(360px,90vw);box-shadow:0 0 0 1px rgba(76,201,255,.15),0 20px 60px #000a;backdrop-filter:blur(8px)}
+.logo{width:34px;height:34px;border-radius:10px;background:conic-gradient(from 200deg,#4cc9ff,#ff6bb5,#2ee6a0,#4cc9ff);box-shadow:0 0 20px rgba(76,201,255,.5);margin-bottom:14px}
+h1{font-size:18px;margin:0 0 6px}p{color:#93a3c2;font-size:14px;margin:0 0 18px;line-height:1.45}
+input{width:100%;box-sizing:border-box;padding:13px;border-radius:12px;border:1px solid #22304d;background:#0a1120;color:#eaf1ff;font-size:16px;margin-bottom:12px}
+input:focus{outline:none;border-color:#4cc9ff;box-shadow:0 0 0 3px rgba(76,201,255,.2)}
+button{width:100%;padding:13px;border:0;border-radius:12px;background:#4cc9ff;color:#070b14;font-size:15px;font-weight:700;cursor:pointer}
+.err{color:#ff6b7d;font-size:13px;margin-bottom:10px;display:none}
+</style></head><body>
+<form method="post" action="{{BASE}}/login">
+<div class="logo" aria-hidden="true"></div>
+<h1>Paper Trading Bot</h1><p>Simulated money only. Sign in to see the dashboard.</p>
+<div class="err" id="err">Wrong password.</div>
+<input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus>
+<button type="submit">Sign in</button>
+</form>
+<script>if(location.search.includes("wrong"))document.getElementById("err").style.display="block"</script>
+</body></html>

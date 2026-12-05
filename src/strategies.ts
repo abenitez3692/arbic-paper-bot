@@ -1,0 +1,588 @@
+// The trading rules. One function per strategy, called once per closed bar.
+// Live and backtest run the SAME code: the only difference is where the bars come from.
+import type { AccountConfig } from "./config.ts";
+import type { AccountState, MissedSignal, OptionContractRef, Position, Readings, Side } from "./types.ts";
+import type { OptionChain } from "./data.ts";
+import { type Series, indexAt, ok } from "./series.ts";
+import { closePosition, equity, buyingPower, markPrice, openPosition, priceKey, rollDay, accrueBorrow, recordEquity } from "./engine.ts";
+import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_OPEN, MIN } from "./time.ts";
+import { round } from "./indicators.ts";
+import { stepEnsemble } from "./lab.ts";
+import { daysTo, modeledQuote, pickFromChain, pickModeled, realizedVol, type PickRules } from "./options.ts";
+
+export interface StepContext {
+  /** Primary bars per symbol: 5-minute (intraday + options underlyings), 6-hour (crypto trend), daily (stock swing). */
+  series: Record<string, Series>;
+  /** Daily bars per underlying (options account). */
+  daily?: Record<string, Series>;
+  /** Market-bias series: QQQ for stocks, BTC-USD for crypto (5-minute). */
+  bias?: Series;
+  live: boolean;
+  /** Live only: Cboe chain for an underlying (null if the feed failed). */
+  getChain?: (symbol: string) => Promise<OptionChain | null>;
+  /** Fast accounts only: the lab strategies ranked best on unseen days, which may also open trades here. */
+  ensemble?: string[];
+}
+
+type P = Record<string, number>;
+const pct = (a: number, b: number) => round(((a - b) / b) * 100, 3);
+const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(2) : Math.abs(n) >= 1 ? n.toFixed(3) : n.toPrecision(4));
+
+export function barAt(s: Series | undefined, t: number): number {
+  if (!s) return -1;
+  const i = indexAt(s, t);
+  return i >= 0 && s.closeTimes[i] === t ? i : -1;
+}
+
+export function canEnter(a: AccountState, p: P): string | null {
+  if (a.haltedReason) return a.haltedReason;
+  const eq = equity(a);
+  if (p.dailyLossPct && eq < a.dayStartEquity * (1 - p.dailyLossPct)) {
+    a.haltedReason = `dailyLossLimit: down ${(((a.dayStartEquity - eq) / a.dayStartEquity) * 100).toFixed(1)}% today, no new trades until tomorrow`;
+    return a.haltedReason;
+  }
+  if (p.maxConsecLosses && a.consecutiveLosses >= p.maxConsecLosses) {
+    a.haltedReason = `lossStreak: ${a.consecutiveLosses} losses in a row, no new trades until tomorrow`;
+    return a.haltedReason;
+  }
+  if (p.maxOpen && a.positions.length >= p.maxOpen) return "maxOpenPositions";
+  return null;
+}
+
+function noteMissed(a: AccountState, m: MissedSignal): void {
+  const dup = a.missed.find((x) => x.symbol === m.symbol && x.side === m.side && !x.outcome && m.time - x.time < 60 * MIN);
+  if (dup) return; // one note per setup, not one per bar
+  a.missed.push(m);
+  if (a.missed.length > 400) a.missed.splice(0, a.missed.length - 400);
+}
+
+/** Size by risk: lose `riskPct` of equity if the stop is hit, capped by position size and buying power. */
+export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, stop: number, riskPct: number, maxPositionPct: number, t: number): number {
+  const eq = equity(a);
+  const risk = Math.abs(entry - stop);
+  if (!(risk > 0)) return 0;
+  let notional = (eq * riskPct * entry) / risk;
+  notional = Math.min(notional, eq * maxPositionPct, buyingPower(a, t) * 0.97);
+  if (notional < 1) return 0; // Robinhood's $1 minimum for fractional / crypto orders
+  return Math.floor((notional / entry) * 1e6) / 1e6;
+}
+
+export function exitIfHit(cfg: AccountConfig, a: AccountState, pos: Position, s: Series, i: number, t: number, version: number): boolean {
+  const b = s.candles[i]!;
+  const long = pos.side === "long";
+  const stopHit = long ? b.l <= pos.stop : b.h >= pos.stop;
+  const tgtHit = pos.target != null && (long ? b.h >= pos.target : b.l <= pos.target);
+  const readings = snapshot(s, i);
+  if (stopHit) {
+    const gapped = long ? b.o < pos.stop : b.o > pos.stop;
+    const px = gapped ? b.o : pos.stop;
+    const label = pos.breakevenArmed && Math.abs(pos.stop - pos.entryPrice) < pos.entryPrice * 1e-9 ? "Breakeven stop" : "Stop-loss";
+    closePosition(cfg, a, pos, px, "market", t, `${label} hit at ${fmt(px)}${gapped ? " (price gapped through the stop)" : ""}`, readings, version);
+    return true;
+  }
+  if (tgtHit && pos.target != null) {
+    closePosition(cfg, a, pos, pos.target, "limit", t, `Profit target hit at ${fmt(pos.target)}`, readings, version);
+    return true;
+  }
+  return false;
+}
+
+export function snapshot(s: Series, i: number): Readings {
+  const c = s.close[i]!;
+  const r: Readings = { price: round(c, 6) };
+  const put = (k: string, v: number | undefined, dp = 4) => {
+    if (v !== undefined && Number.isFinite(v)) r[k] = round(v, dp);
+  };
+  put("vwap", s.vwap[i], 6);
+  if (Number.isFinite(s.vwap[i]!)) r.distFromVwapPct = pct(c, s.vwap[i]!);
+  put("ema9", s.ema9[i], 6);
+  put("ema20", s.ema20[i], 6);
+  put("rsi14", s.rsi14[i], 1);
+  put("rsi2", s.rsi2[i], 1);
+  put("atr14", s.atr14[i], 6);
+  put("relVolume", s.relVol[i], 2);
+  put("prevClose", s.prevSessionClose[i], 6);
+  return r;
+}
+
+// ---------------------------------------------------------------- VWAP intraday (fast accounts)
+
+function marketBias(bias: Series | undefined, t: number): { bias: "long" | "short" | "mixed"; note: string } {
+  if (!bias) return { bias: "mixed", note: "no bias feed" };
+  const i = indexAt(bias, t);
+  if (i < 0) return { bias: "mixed", note: "no bias bar" };
+  const c = bias.close[i]!, v = bias.vwap[i]!, pc = bias.prevSessionClose[i]!;
+  if (!ok(c, v, pc)) return { bias: "mixed", note: "bias warming up" };
+  const note = `${bias.symbol} ${c > v ? "above" : "below"} VWAP, ${c > pc ? "above" : "below"} prior close`;
+  if (c > v && c > pc) return { bias: "long", note };
+  if (c < v && c < pc) return { bias: "short", note };
+  return { bias: "mixed", note };
+}
+
+/** Morning "sticky note": the symbols most in play, scored by opening gap x relative volume of the first 15 minutes. */
+function buildWatchlist(cfg: AccountConfig, a: AccountState, ctx: StepContext, t: number, size: number): void {
+  const today = stockSessionKey(t);
+  const scores: Record<string, number> = {};
+  for (const sym of cfg.universe) {
+    const s = ctx.series[sym];
+    if (!s) continue;
+    const firstToday: number[] = [];
+    const priorFirst: number[] = [];
+    let sessionOpen = Number.NaN, prevClose = Number.NaN;
+    const firstBarsBySession = new Map<string, number>();
+    const firstVolBySession = new Map<string, number>();
+    for (let i = 0; i < s.candles.length && s.closeTimes[i]! <= t; i++) {
+      const k = s.sessionKeys[i]!;
+      const n = firstBarsBySession.get(k) ?? 0;
+      if (n < 3) {
+        firstBarsBySession.set(k, n + 1);
+        firstVolBySession.set(k, (firstVolBySession.get(k) ?? 0) + s.candles[i]!.v);
+      }
+      if (k === today) {
+        if (Number.isNaN(sessionOpen)) {
+          sessionOpen = s.candles[i]!.o;
+          prevClose = s.prevSessionClose[i]!;
+        }
+        if (n < 3) firstToday.push(s.candles[i]!.v);
+      }
+    }
+    for (const [k, v] of firstVolBySession) if (k !== today) priorFirst.push(v);
+    const recent = priorFirst.slice(-5);
+    const avg = recent.length ? recent.reduce((x, y) => x + y, 0) / recent.length : Number.NaN;
+    const vol = firstToday.reduce((x, y) => x + y, 0);
+    const rvol = avg > 0 ? vol / avg : 1;
+    const gap = ok(sessionOpen, prevClose) ? Math.abs(sessionOpen / prevClose - 1) * 100 : 0;
+    scores[sym] = round(gap * rvol + 0.5 * rvol, 3);
+  }
+  const symbols = Object.entries(scores)
+    .sort((x, y) => y[1] - x[1])
+    .slice(0, size)
+    .map(([s]) => s);
+  a.watchlist = { day: today, symbols, scores };
+}
+
+async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
+  const isStock = cfg.market === "stock";
+  const minute = et(t).minutes;
+
+  // 1) Manage open positions on this bar (positions from the top-3 picks are managed by their own strategy).
+  for (const pos of [...a.positions]) {
+    if (pos.strategyId || pos.market !== cfg.market) continue;
+    const s = ctx.series[pos.symbol];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const b = s.candles[i]!;
+    markPrice(a, pos.symbol, b.c, b.h, b.l);
+    if (exitIfHit(cfg, a, pos, s, i, t, version)) continue;
+    const long = pos.side === "long";
+    const r = pos.initialRisk;
+    const fav = long ? b.h - pos.entryPrice : pos.entryPrice - b.l;
+    if (!pos.breakevenArmed && r > 0 && fav >= r) {
+      pos.breakevenArmed = true;
+      pos.stop = pos.entryPrice; // +1R reached: the trade can no longer lose (before fees)
+    }
+    const c = b.c, v = s.vwap[i]!, e9 = s.ema9[i]!, e20 = s.ema20[i]!;
+    const momentumGone = long ? c < v || e9 < e20 : c > v || e9 > e20;
+    if (pos.breakevenArmed && momentumGone) {
+      closePosition(cfg, a, pos, c, "market", t, `Momentum changed: ${long ? (c < v ? "closed back below VWAP" : "9 EMA crossed under 20 EMA") : c > v ? "closed back above VWAP" : "9 EMA crossed over 20 EMA"}`, snapshot(s, i), version);
+      continue;
+    }
+    if (isStock && minute >= EXT_CLOSE - 5 && minute < EXT_OPEN) {
+      closePosition(cfg, a, pos, c, "market", t, "End of session: flat before the 8:00 PM pause", snapshot(s, i), version);
+      continue;
+    }
+    if ((t - pos.entryTime) / s.barMs >= p.maxHoldBars!) {
+      closePosition(cfg, a, pos, c, "market", t, `Time stop: held ${Math.round((t - pos.entryTime) / 3_600_000)} hours`, snapshot(s, i), version);
+    }
+  }
+
+  // 2) Look for new setups.
+  if (isStock) {
+    // 23/5 hours: no new trades in the last 30 minutes before the 8:00 PM pause or the first 15 after the 9:00 PM open.
+    if (!inStockSession(t - 1) || (minute >= EXT_CLOSE - 30 && minute < EXT_OPEN + 15)) return;
+    if (a.watchlist.day !== stockSessionKey(t)) buildWatchlist(cfg, a, ctx, t, p.watchlistSize ?? 4);
+  }
+  const symbols = isStock ? a.watchlist.symbols : cfg.universe;
+  const mb = marketBias(ctx.bias, t);
+  const blockedAll = canEnter(a, p);
+
+  for (const sym of symbols) {
+    if (a.positions.some((x) => x.symbol === sym)) continue;
+    const s = ctx.series[sym];
+    const i = barAt(s, t);
+    if (!s || i < 1) continue;
+    const b = s.candles[i]!;
+    const c = b.c, v = s.vwap[i]!, e9 = s.ema9[i]!, e20 = s.ema20[i]!, rs = s.rsi14[i]!, at = s.atr14[i]!, rv = s.relVol[i]!, pc = s.prevSessionClose[i]!;
+    const prevC = s.close[i - 1]!, prevV = s.vwap[i - 1]!;
+    if (!ok(c, v, e9, e20, rs, at, rv, pc, prevC, prevV) || at <= 0) continue;
+    const touch = p.vwapTouchAtr! * at;
+
+    const setups: { side: Side; core: string }[] = [];
+    if (c > v && (b.l <= v + touch || prevC < prevV)) setups.push({ side: "long", core: prevC < prevV ? "VWAP reclaim (crossed back above VWAP)" : "VWAP hold (dipped to VWAP and closed above)" });
+    if (c < v && (b.h >= v - touch || prevC > prevV)) setups.push({ side: "short", core: prevC > prevV ? "VWAP loss (crossed back below VWAP)" : "VWAP rejection (popped to VWAP and closed below)" });
+
+    for (const { side, core } of setups) {
+      const long = side === "long";
+      const fails: string[] = [];
+      if (!long && !cfg.allowShort) fails.push("shortsDisabled");
+      if (mb.bias !== side) fails.push("marketBias");
+      if (long ? c <= pc : c >= pc) fails.push("keyLevel");
+      if (long ? e9 <= e20 : e9 >= e20) fails.push("emaTrend");
+      if (rv < p.minRelVol!) fails.push("relVolume");
+      if (long ? rs < p.rsiLongMin! || rs > p.rsiLongMax! : rs < p.rsiShortMin! || rs > p.rsiShortMax!) fails.push("rsiBand");
+      if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+
+      const stop = long ? Math.min(v - p.stopAtr! * at, c * 0.998) : Math.max(v + p.stopAtr! * at, c * 1.002);
+      const risk = Math.abs(c - stop);
+      const target = long ? c + p.targetR! * risk : c - p.targetR! * risk;
+      const readings: Readings = {
+        ...snapshot(s, i),
+        setup: core,
+        marketBias: mb.bias,
+        biasDetail: mb.note,
+        stop: round(stop, 6),
+        target: round(target, 6),
+        ...(isStock ? { watchlistScore: a.watchlist.scores?.[sym] ?? 0 } : {}),
+      };
+
+      if (fails.length === 1) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
+        continue;
+      }
+      if (fails.length > 1) continue;
+
+      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t);
+      if (qty <= 0) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
+        continue;
+      }
+      const reason =
+        `${long ? "LONG" : "SHORT"} ${sym}: ${core}. Market bias ${mb.bias} (${mb.note}). ` +
+        `Price ${long ? "above" : "below"} prior close ${fmt(pc)}, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}, volume ${rv.toFixed(1)}x average. ` +
+        `Stop ${fmt(stop)} (${p.stopAtr} ATR past VWAP), target ${fmt(target)} (${p.targetR}R).`;
+      const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "limit", time: t, stop, target, reason, readings });
+      if (opened) break; // one new trade per bar
+    }
+  }
+}
+
+// ---------------------------------------------------------------- Stocks swing (daily)
+
+async function stepTrendDaily(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
+  for (const pos of [...a.positions]) {
+    if (pos.market !== cfg.market) continue;
+    const s = ctx.series[pos.symbol];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const b = s.candles[i]!;
+    markPrice(a, pos.symbol, b.c, b.h, b.l);
+    if (exitIfHit(cfg, a, pos, s, i, t, version)) continue;
+    const long = pos.side === "long";
+    const sma5 = s.sma5[i]!;
+    if (Number.isFinite(sma5) && (long ? b.c > sma5 : b.c < sma5)) {
+      closePosition(cfg, a, pos, b.c, "market", t, `Pullback over: closed ${long ? "above" : "below"} the 5-day average (${fmt(sma5)})`, snapshot(s, i), version);
+      continue;
+    }
+    const daysHeld = s.closeTimes.filter((x) => x > pos.entryTime && x <= t).length;
+    if (daysHeld >= p.maxHoldDays!) closePosition(cfg, a, pos, b.c, "market", t, `Time stop: held ${daysHeld} trading days`, snapshot(s, i), version);
+  }
+
+  const blockedAll = canEnter(a, p);
+  for (const sym of cfg.universe) {
+    if (a.positions.some((x) => x.symbol === sym)) continue;
+    const s = ctx.series[sym];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const c = s.close[i]!, v = s.vwap[i]!, s50 = s.sma50[i]!, s200 = s.sma200[i]!, r2 = s.rsi2[i]!, at = s.atr14[i]!;
+    if (!ok(c, v, s50, s200, r2, at)) continue;
+    const sides: Side[] = [];
+    if (r2 < p.rsi2Long!) sides.push("long");
+    if (r2 > p.rsi2Short!) sides.push("short");
+    for (const side of sides) {
+      const long = side === "long";
+      const fails: string[] = [];
+      if (!long && !cfg.allowShort) fails.push("shortsDisabled");
+      if (long ? c <= v : c >= v) fails.push("vwapSide");
+      if (long ? s50 <= s200 : s50 >= s200) fails.push("trend50v200");
+      if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+      const stop = long ? c - p.stopAtr! * at : c + p.stopAtr! * at;
+      const readings: Readings = { ...snapshot(s, i), vwap20d: round(v, 4), sma50: round(s50, 4), sma200: round(s200, 4), stop: round(stop, 4) };
+      if (fails.length === 1) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
+        continue;
+      }
+      if (fails.length > 1) continue;
+      const eq = equity(a);
+      const notional = Math.min(eq * p.positionPct!, buyingPower(a, t) * 0.97);
+      if (notional < 1) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
+        continue;
+      }
+      const qty = Math.floor((notional / c) * 1e6) / 1e6;
+      const reason =
+        `${long ? "LONG" : "SHORT"} ${sym}: ${long ? "uptrend pullback" : "downtrend bounce"}. ` +
+        `Close ${fmt(c)} ${long ? "above" : "below"} 20-day VWAP ${fmt(v)}, 50-day avg ${long ? "above" : "below"} 200-day, RSI(2) ${r2.toFixed(0)} (${long ? "oversold" : "overbought"}). Stop ${fmt(stop)} (${p.stopAtr} ATR).`;
+      openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "market", time: t, stop, target: null, reason, readings });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- Crypto trend (6-hour)
+
+async function stepTrend6h(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
+  for (const pos of [...a.positions]) {
+    if (pos.market !== cfg.market) continue;
+    const s = ctx.series[pos.symbol];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const b = s.candles[i]!;
+    markPrice(a, pos.symbol, b.c, b.h, b.l);
+    if (exitIfHit(cfg, a, pos, s, i, t, version)) continue;
+    const long = pos.side === "long";
+    const exitLvl = long ? s.dcExitLower[i]! : s.dcExitUpper[i]!;
+    if (Number.isFinite(exitLvl) && (long ? b.c < exitLvl : b.c > exitLvl)) {
+      closePosition(cfg, a, pos, b.c, "market", t, `Trend exit: closed ${long ? "below the" : "above the"} ${p.exitChannel}-bar ${long ? "low" : "high"} (${fmt(exitLvl)})`, snapshot(s, i), version);
+      continue;
+    }
+    if (Number.isFinite(exitLvl)) pos.stop = long ? Math.max(pos.stop, exitLvl) : Math.min(pos.stop, exitLvl); // trail
+  }
+
+  const blockedAll = canEnter(a, p);
+  for (const sym of cfg.universe) {
+    if (a.positions.some((x) => x.symbol === sym)) continue;
+    const s = ctx.series[sym];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const c = s.close[i]!, v = s.vwap[i]!, up = s.dcUpper[i]!, lo = s.dcLower[i]!, at = s.atr14[i]!, rs = s.rsi14[i]!;
+    if (!ok(c, v, up, lo, at, rs)) continue;
+    const sides: Side[] = [];
+    if (c > up) sides.push("long");
+    if (c < lo) sides.push("short");
+    for (const side of sides) {
+      const long = side === "long";
+      const fails: string[] = [];
+      if (!long && !cfg.allowShort) fails.push("shortsDisabled");
+      if (long ? c <= v : c >= v) fails.push("vwapSide");
+      if (long ? rs > 80 : rs < 20) fails.push("overextended");
+      if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+      const stop = long ? c - p.stopAtr! * at : c + p.stopAtr! * at;
+      const readings: Readings = { ...snapshot(s, i), rollingVwap: round(v, 4), channelHigh: round(up, 4), channelLow: round(lo, 4), stop: round(stop, 4) };
+      if (fails.length === 1) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
+        continue;
+      }
+      if (fails.length > 1) continue;
+      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t);
+      if (qty <= 0) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
+        continue;
+      }
+      const reason =
+        `${long ? "LONG" : "SHORT"} ${sym}: ${p.channel}-bar ${long ? "breakout above" : "breakdown below"} ${fmt(long ? up : lo)} on 6-hour candles, ` +
+        `price ${long ? "above" : "below"} the ${p.vwapPeriod}-bar VWAP ${fmt(v)}, RSI ${rs.toFixed(0)}. Stop ${fmt(stop)} (${p.stopAtr} ATR), trails the ${p.exitChannel}-bar ${long ? "low" : "high"}.`;
+      openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "market", time: t, stop, target: null, reason, readings });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- Options (buy calls / puts)
+
+function dailyTrend(d: Series | undefined, t: number, period: number): { dir: "bull" | "bear" | "none"; readings: Readings; closes: number[] } {
+  if (!d) return { dir: "none", readings: {}, closes: [] };
+  const i = indexAt(d, t); // last COMPLETED daily bar
+  if (i < Math.max(period, 20)) return { dir: "none", readings: {}, closes: [] };
+  const c = d.close[i]!, v = d.vwap[i]!, e9 = d.ema9[i]!, e20 = d.ema20[i]!;
+  const readings: Readings = { dailyClose: round(c, 4), dailyVwap20: round(v, 4), dailyEma9: round(e9, 4), dailyEma20: round(e20, 4) };
+  const closes = d.close.slice(0, i + 1);
+  if (!ok(c, v, e9, e20)) return { dir: "none", readings, closes };
+  if (c > v && e9 > e20) return { dir: "bull", readings, closes };
+  if (c < v && e9 < e20) return { dir: "bear", readings, closes };
+  return { dir: "none", readings, closes };
+}
+
+async function optionMark(ctx: StepContext, ref: OptionContractRef, S: number, sigma: number, t: number): Promise<{ bid: number; ask: number; pricing: "quoted" | "modeled" }> {
+  if (ctx.live && ctx.getChain) {
+    const chain = await ctx.getChain(ref.underlying);
+    const q = chain?.quotes.find((x) => x.occ === ref.occ);
+    if (q && q.ask > 0) return { bid: q.bid, ask: q.ask, pricing: "quoted" };
+  }
+  const m = modeledQuote(ref.type, S, ref.strike, ref.expiry, sigma, t);
+  return { bid: m.bid, ask: m.ask, pricing: "modeled" };
+}
+
+async function stepOptions(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
+  const minute = et(t).minutes;
+  if (!inRegularSession(t - 1)) return;
+
+  for (const pos of [...a.positions]) {
+    if (pos.market !== "option" || !pos.option) continue;
+    const ref = pos.option;
+    const s = ctx.series[ref.underlying];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const S = s.close[i]!;
+    const sigma = Number(pos.entryReadings.sigmaUsed ?? 0.5);
+    const q = await optionMark(ctx, ref, S, sigma, t);
+    const mid = (q.bid + q.ask) / 2;
+    markPrice(a, priceKey(pos), q.bid, mid, q.bid);
+    const readings: Readings = { underlying: round(S, 4), optionBid: q.bid, optionAsk: q.ask, pricing: q.pricing, daysToExpiry: round(daysTo(ref.expiry, t), 1) };
+    const gain = (q.bid - pos.entryPrice) / pos.entryPrice;
+    const trend = dailyTrend(ctx.daily?.[ref.underlying], t, p.vwapPeriod!);
+    const wanted = ref.type === "call" ? "bull" : "bear";
+    let why: string | null = null;
+    if (gain >= p.takeProfitPct!) why = `Take profit: option up ${(gain * 100).toFixed(0)}%`;
+    else if (gain <= -p.stopLossPct!) why = `Stop-loss: option down ${(-gain * 100).toFixed(0)}%`;
+    else if (daysTo(ref.expiry, t) <= p.exitDte!) why = `Expiry close: ${daysTo(ref.expiry, t).toFixed(0)} days left, sold before time decay speeds up`;
+    else if (trend.dir !== "none" && trend.dir !== wanted) why = `Trend flipped to ${trend.dir} on the daily chart`;
+    if (why) closePosition(cfg, a, pos, q.bid, "limit", t, `${why}. Sold at bid ${q.bid.toFixed(2)} (${q.pricing}).`, { ...readings, ...trend.readings }, version);
+  }
+
+  if (a.positions.some((x) => x.market === "option")) return; // one contract at a time
+  if (minute < 10 * 60 || minute > 15 * 60 + 30 || minute % 30 !== 0) return; // check for entries every 30 minutes
+  const blockedAll = canEnter(a, p);
+
+  const ranked = cfg.universe
+    .map((sym) => {
+      const d = ctx.daily?.[sym];
+      const i = d ? indexAt(d, t) : -1;
+      const dist = d && i >= 0 && ok(d.close[i]!, d.vwap[i]!) ? Math.abs(d.close[i]! / d.vwap[i]! - 1) : 0;
+      return { sym, dist };
+    })
+    .sort((x, y) => y.dist - x.dist);
+
+  for (const { sym } of ranked) {
+    const s = ctx.series[sym];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const trend = dailyTrend(ctx.daily?.[sym], t, p.vwapPeriod!);
+    if (trend.dir === "none") continue;
+    const S = s.close[i]!, v = s.vwap[i]!;
+    if (!ok(S, v)) continue;
+    const type = trend.dir === "bull" ? "call" : "put";
+    const fails: string[] = [];
+    if (type === "call" ? S <= v : S >= v) fails.push("intradayVwap");
+    if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+    const sigma = Math.max(0.15, realizedVol(trend.closes, 20) * 1.15);
+    const base: Readings = { ...trend.readings, underlying: round(S, 4), sessionVwap: round(v, 4), sigmaUsed: round(sigma, 4) };
+    if (fails.length === 1) {
+      noteMissed(a, { time: t, accountId: a.id, symbol: sym, side: "long", blockedBy: fails[0]!, price: S, readings: { ...base, wouldBuy: type } });
+      continue;
+    }
+    if (fails.length > 1) continue;
+    const rules: PickRules = {
+      minDte: p.minDte!,
+      maxDte: p.maxDte!,
+      minDelta: p.minDelta!,
+      maxDelta: p.maxDelta!,
+      maxCost: Math.min(equity(a) * p.maxPremiumPct!, buyingPower(a, t)),
+      feePerContract: cfg.fees.perContract,
+    };
+    let pick = null;
+    if (ctx.live && ctx.getChain) {
+      const chain = await ctx.getChain(sym);
+      if (chain) pick = pickFromChain(chain, type, t, rules);
+    }
+    if (!pick && !ctx.live) pick = pickModeled(sym, S, sigma, type, t, rules);
+    if (!pick) {
+      noteMissed(a, { time: t, accountId: a.id, symbol: sym, side: "long", blockedBy: "noAffordableContract", price: S, readings: { ...base, wouldBuy: type } });
+      continue;
+    }
+    const entry = pick.ask;
+    const readings: Readings = { ...base, contract: pick.ref.occ, strike: pick.ref.strike, expiry: pick.ref.expiry, delta: round(pick.delta, 3), iv: round(pick.iv, 3), optionAsk: pick.ask, optionBid: pick.bid, pricing: pick.ref.pricing };
+    const reason =
+      `BUY 1 ${sym} ${pick.ref.expiry} ${pick.ref.strike} ${type.toUpperCase()} at ask ${entry.toFixed(2)} (${pick.ref.pricing}): daily trend ${trend.dir} ` +
+      `(close ${trend.readings.dailyClose} ${type === "call" ? "above" : "below"} 20-day VWAP ${trend.readings.dailyVwap20}, 9 EMA ${type === "call" ? ">" : "<"} 20 EMA) ` +
+      `and price ${type === "call" ? "above" : "below"} today's VWAP ${round(v, 3)}. Delta ${round(pick.delta, 2)}. Exit at +${p.takeProfitPct! * 100}% / -${p.stopLossPct! * 100}%.`;
+    const opened = openPosition(a, {
+      cfg,
+      symbol: sym,
+      side: "long",
+      qty: 1,
+      price: entry,
+      style: "limit",
+      time: t,
+      stop: entry * (1 - p.stopLossPct!),
+      target: entry * (1 + p.takeProfitPct!),
+      reason,
+      readings,
+      option: pick.ref,
+    });
+    if (opened) break;
+  }
+}
+
+// ---------------------------------------------------------------- Driver
+
+export async function stepAt(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
+  rollDay(a, t);
+  accrueBorrow(cfg, a, t);
+  switch (cfg.strategy) {
+    case "vwap_intraday":
+      await stepVwapIntraday(cfg, a, p, ctx, t, version);
+      if (ctx.ensemble?.length) stepEnsemble(cfg, a, p, ctx, t, version);
+      break;
+    case "vwap_trend_daily":
+      await stepTrendDaily(cfg, a, p, ctx, t, version);
+      break;
+    case "vwap_trend_6h":
+      await stepTrend6h(cfg, a, p, ctx, t, version);
+      break;
+    case "vwap_options":
+      await stepOptions(cfg, a, p, ctx, t, version);
+      break;
+  }
+  recordEquity(a, t);
+}
+
+/** All bar close times in (from, to] across the account's primary series, oldest first. */
+export function stepTimes(ctx: StepContext, from: number, to: number): number[] {
+  const set = new Set<number>();
+  for (const s of Object.values(ctx.series)) for (const ct of s.closeTimes) if (ct > from && ct <= to) set.add(ct);
+  return [...set].sort((x, y) => x - y);
+}
+
+/** Decides what each noted missed setup would have done with the normal stop and target. */
+export function resolveMissed(a: AccountState, ctx: StepContext, now: number, maxBars: number): void {
+  for (const m of a.missed) {
+    if (m.outcome) continue;
+    const s = ctx.series[m.symbol];
+    const stop = Number(m.readings.stop), target = Number(m.readings.target);
+    if (!s || !Number.isFinite(stop)) {
+      if (now - m.time > 3 * 86_400_000) {
+        m.outcome = "flat";
+        m.resolvedAt = now;
+      }
+      continue;
+    }
+    const start = indexAt(s, m.time);
+    const end = indexAt(s, now);
+    if (start < 0) continue;
+    const long = m.side === "long";
+    const risk = Math.abs(m.price - stop);
+    let outcome: MissedSignal["outcome"];
+    let r = 0;
+    for (let i = start + 1; i <= end && i <= start + maxBars; i++) {
+      const b = s.candles[i]!;
+      if (long ? b.l <= stop : b.h >= stop) {
+        outcome = "would_lose";
+        r = -1;
+        break;
+      }
+      if (Number.isFinite(target) && (long ? b.h >= target : b.l <= target)) {
+        outcome = "would_win";
+        r = risk > 0 ? Math.abs(target - m.price) / risk : 0;
+        break;
+      }
+    }
+    if (!outcome && end - start >= maxBars) {
+      const last = s.close[Math.min(end, start + maxBars)]!;
+      outcome = "flat";
+      r = risk > 0 ? ((last - m.price) * (long ? 1 : -1)) / risk : 0;
+    }
+    if (outcome) {
+      m.outcome = outcome;
+      m.outcomeR = round(r, 2);
+      m.resolvedAt = now;
+    }
+  }
+}
