@@ -20,6 +20,7 @@ import { round } from "./indicators.ts";
 import { SHADOWS, shadowCfg, shadowParams } from "./selective.ts";
 import { benchSymbolFor, updateBenchmarks, windowReturn } from "./benchmark.ts";
 import { refreshIntel, reviewerVerdict } from "./agents.ts";
+import { buildAgentBoard, logCheck, snapshotBefore } from "./activity.ts";
 import { PRACTICE, liftLossStreak, practiceActive, practiceParams } from "./practice.ts";
 
 export const MAX_CATCHUP_MS = 3 * DAY;
@@ -245,6 +246,8 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
 
 export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountConfig, ctx: StepContext) => void): Promise<void> {
   const ctxs: StepContext[] = [];
+  const before = snapshotBefore(state);
+  let fastCtx: { cfg: AccountConfig; ctx: StepContext } | null = null;
   // News agent: free headlines and Fear & Greed, refreshed every 30 minutes.
   try {
     await refreshIntel(state, now);
@@ -268,6 +271,7 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
         try {
           const ctx = await stepAccount(state, cfg, now);
           ctxs.push(ctx);
+          if (cfg.id === "crypto-fast") fastCtx = { cfg, ctx };
           onCtx?.(cfg, ctx);
           fresh = Object.values(ctx.series).some((s) => (s.closeTimes[s.closeTimes.length - 1] ?? 0) >= now - 30 * MIN);
         } catch (e) {
@@ -297,6 +301,17 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
     await updateBenchmarks(state, accounts, ctxs, now);
   } catch (e) {
     recordError(state, "benchmark", e);
+  }
+  try {
+    const f = fastCtx as { cfg: AccountConfig; ctx: StepContext } | null;
+    if (f) state.agentBoard = buildAgentBoard(state, f.cfg, f.ctx, now) ?? state.agentBoard ?? null;
+  } catch (e) {
+    recordError(state, "agent board", e);
+  }
+  try {
+    logCheck(state, before, ACCOUNTS, now);
+  } catch (e) {
+    recordError(state, "activity feed", e);
   }
   const h = state.health;
   h.ticks++;

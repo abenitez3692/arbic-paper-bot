@@ -243,4 +243,10 @@ export interface BotState {
   labRanking: import("./lab.ts").LabRanking | null;
   /** Results of dashboard requests (withdrawals, re-runs) applied by the bot, newest first. */
   requestLog: { at: number; kind: string; ok: boolean; message: string }[];
+  /** The dashboard's live feed: what each check did, newest last. */
+  activity?: import("./activity.ts").ActivityEvent[];
+  /** The agent team's latest reading for the dashboard. */
+  agentBoard?: import("./activity.ts").AgentBoard | null;
+  /** Feed bookkeeping: the last tuning sweep already written to the feed. */
+  activitySeen?: { sweepAt: number };
 }

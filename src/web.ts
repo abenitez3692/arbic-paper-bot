@@ -379,6 +379,8 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       sweep: state.sweep ?? null,
       intel: state.intel ?? null,
       movers: state.movers ?? null,
+      activity: mode === "live" ? (state.activity ?? []).slice(-150) : [],
+      agentBoard: mode === "live" ? state.agentBoard ?? null : null,
       practice: practiceSummary(state, Date.now()),
       alpaca: state.alpaca ? { ...state.alpaca, links: Object.keys(state.alpaca.links).length, slippage: slippage(state.alpaca) } : null,
       requestLog: state.requestLog,
