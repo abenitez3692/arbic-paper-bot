@@ -145,9 +145,9 @@ export async function mutatePasses(opts: {
     const prop = propose(cfg, out.params, n);
     if (!prop) break;
     const cand = { ...out.params, [prop.key]: prop.to };
-    const recent = metrics(await replay(cfg, cand, raw.recent, win.recent.from, win.recent.to, version));
-    const unseen = metrics(await replay(cfg, cand, raw.unseen, win.unseen.from, win.unseen.to, version));
-    const stress = metrics(await replay(stressCfg(cfg), cand, raw.unseen, win.unseen.from, win.unseen.to, version));
+    const recent = metrics(await replay(cfg, cand, raw.recent, win.recent.from, win.recent.to, version, true));
+    const unseen = metrics(await replay(cfg, cand, raw.unseen, win.unseen.from, win.unseen.to, version, true));
+    const stress = metrics(await replay(stressCfg(cfg), cand, raw.unseen, win.unseen.from, win.unseen.to, version, true));
     const perDay = round(unseen.trades / days, 2);
     let safe: boolean | null = null;
     if (engineSafe) safe = await futureSafe(cfg, cand, raw.unseen, win.unseen.from, win.unseen.to, version);

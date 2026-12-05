@@ -140,8 +140,8 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
           break;
         }
         const ver = version(g.accountId);
-        const recent = metrics(await replay(cfg, v.params, rawRecent, recentWin.from, recentWin.to, ver));
-        const fresh = metrics(await replay(cfg, v.params, rawFresh, freshWin.from, freshWin.to, ver));
+        const recent = metrics(await replay(cfg, v.params, rawRecent, recentWin.from, recentWin.to, ver, true));
+        const fresh = metrics(await replay(cfg, v.params, rawFresh, freshWin.from, freshWin.to, ver, true));
         rows.push({ label: v.label, params: v.params, recent, fresh, current: v.current });
       }
       if (!rows.some((r) => r.current)) return;
@@ -169,7 +169,8 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
   );
   report.note =
     "Every 6 hours: each crypto rule set is replayed in looser and tighter versions, with fixed exits and with scale-out exits, on the same real prices with Alpaca fees. " +
-    "A version goes live only if it makes money on the last 30 days AND on the 30 days before (which it was never picked on), and beats the current settings on both combined." +
+    "A version goes live only if it makes money on the last 30 days AND on the 30 days before (which it was never picked on), and beats the current settings on both combined. " +
+    "These test replays run with the -25% kill switch off, so each version is measured over the whole 30 days instead of stopping at -$25." +
     (notes.length ? ` Notes: ${notes.join("; ")}.` : "");
   state.sweep = report;
   return report;

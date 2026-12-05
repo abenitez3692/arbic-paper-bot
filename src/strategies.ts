@@ -71,7 +71,7 @@ export function barAt(s: Series | undefined, t: number): number {
 
 export function canEnter(a: AccountState, p: P): string | null {
   if (a.haltedReason) return a.haltedReason;
-  const kill = killSwitch(a);
+  const kill = a.research ? null : killSwitch(a); // research replays measure the whole window
   if (kill) { a.haltedReason = kill; return kill; }
   const eq = equity(a);
   if (p.dailyLossPct && eq < a.dayStartEquity * (1 - p.dailyLossPct)) {

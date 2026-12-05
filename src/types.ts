@@ -174,6 +174,8 @@ export interface AccountState {
   bench?: { symbol: string; startPrice: number; startAt: number; lastPrice: number; lastAt: number };
   /** Limit entries waiting for a pullback fill (the limit-entry rule). Cancelled if not filled in time. */
   pending?: import("./entryexit.ts").PendingEntry[];
+  /** Research replays only (sweep, researcher, rule test): the -25% kill switch is off so the whole window is measured. */
+  research?: boolean;
 }
 
 export interface ParamChange {

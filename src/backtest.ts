@@ -8,9 +8,10 @@ import { buildContext, type RawData, barMsFor } from "./feeds.ts";
 import { round } from "./indicators.ts";
 
 /** Runs one account over bars closing in (from, to]. Uses option prices modeled from realized volatility. */
-export async function replay(cfg: AccountConfig, params: Record<string, number>, raw: RawData, from: number, to: number, version: number): Promise<AccountState> {
+export async function replay(cfg: AccountConfig, params: Record<string, number>, raw: RawData, from: number, to: number, version: number, research = false): Promise<AccountState> {
   const ctx = buildContext(cfg, raw, params, false);
   const a = newAccount(cfg, "backtest", from);
+  if (research) a.research = true; // comparing versions: without the kill switch every version would stop at -$25 and look the same
   a.paramsVersion = version;
   for (const t of stepTimes(ctx, from, to)) await stepAt(cfg, a, params, ctx, t, version);
   a.lastProcessed["_"] = to;

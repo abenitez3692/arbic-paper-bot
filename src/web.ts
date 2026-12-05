@@ -295,6 +295,21 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
         const bt = state.backtest?.[c.id];
         return { id: c.id, lastCheck: lc ?? null, backtestTrades30d: bt ? bt.trades.length : null };
       }),
+      ruleTest: state.ruleTest
+        ? {
+            ranAt: state.ruleTest.ranAt,
+            version: state.ruleTest.version,
+            accounts: state.ruleTest.accounts.map((a) => ({
+              accountId: a.accountId,
+              kept: a.kept,
+              start: { recent: a.start.recent.netPnl, unseen: a.start.unseen.netPnl },
+              end: { recent: a.end.recent.netPnl, unseen: a.end.unseen.netPnl },
+              rows: a.rows.map((r) => ({ rule: r.rule, verdict: r.verdict, unseen: r.unseen ? [r.unseen.netPnl, r.unseen.trades, r.unseen.winRate] : null, recent: r.recent ? [r.recent.netPnl, r.recent.trades, r.recent.winRate] : null, base: [r.base.unseen.netPnl, r.base.unseen.trades, r.base.recent.netPnl, r.base.recent.trades] })),
+            })),
+            lab: state.ruleTest.lab ? { verdict: state.ruleTest.lab.verdict, why: state.ruleTest.lab.why } : null,
+            note: state.ruleTest.note,
+          }
+        : null,
       sweep: state.sweep
         ? {
             ranAt: state.sweep.ranAt,

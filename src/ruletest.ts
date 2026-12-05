@@ -18,7 +18,7 @@ import { round } from "./indicators.ts";
 
 export const RULETEST_EVERY_MS = 24 * 3_600_000;
 /** Bump when the rule list changes, so the new list runs at the next free check. */
-export const RULETEST_VERSION = "1";
+export const RULETEST_VERSION = "2";
 const WINDOW_DAYS = 30;
 const MIN_TRADES = 5;
 const MIN_GAIN = 0.5;
@@ -131,8 +131,8 @@ export async function runRuleTest(state: BotState, now: number, version: (id: st
         return;
       }
       const run = async (p: Record<string, number>) => ({
-        recent: metrics(await replay(cfg, p, raw.recent, recentWin.from, recentWin.to, version(cfg.id))),
-        unseen: metrics(await replay(cfg, p, raw.unseen, unseenWin.from, unseenWin.to, version(cfg.id))),
+        recent: metrics(await replay(cfg, p, raw.recent, recentWin.from, recentWin.to, version(cfg.id), true)),
+        unseen: metrics(await replay(cfg, p, raw.unseen, unseenWin.from, unseenWin.to, version(cfg.id), true)),
       });
       let params = { ...live };
       let base = await run(params);
@@ -214,7 +214,7 @@ export async function runRuleTest(state: BotState, now: number, version: (id: st
   }
 
   report.note =
-    "Each rule was replayed on the live crypto settings with Alpaca's fees over the last 30 days and the 30 days before (unseen). " +
+    "Each rule was replayed on the live crypto settings with Alpaca's fees over the last 30 days and the 30 days before (unseen), with the -25% kill switch off so the whole window is measured. " +
     "A rule goes live only if it improves the unseen weeks by at least $0.50, gives back no more than $0.50 of the last 30 days, and leaves at least 5 trades in each window." +
     (notes.length ? ` Notes: ${notes.join("; ")}.` : "");
   state.ruleTest = report;
