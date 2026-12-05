@@ -69,7 +69,7 @@ export function agentsOf(r: Readings | undefined): Record<string, string> | unde
   return Object.keys(out).length ? out : undefined;
 }
 
-function push(state: BotState, e: Omit<ActivityEvent, "id">): void {
+export function push(state: BotState, e: Omit<ActivityEvent, "id">): void {
   const list = (state.activity ??= []);
   const id = (list[list.length - 1]?.id ?? 0) + 1;
   list.push({ id, ...e });

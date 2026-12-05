@@ -21,6 +21,8 @@ import { SIGNALS } from "./signals.ts";
 import type { AccountState, BotState } from "./types.ts";
 import type { Storage } from "./storage.ts";
 import { PAGES } from "./pages.ts";
+import { riskMatrix } from "./risk.ts";
+import { ncEquity, ncRiskRows } from "./newcoins.ts";
 import { cryptoShiftWindow } from "./core.ts";
 import { PRACTICE, PRACTICE_ID, practiceActive } from "./practice.ts";
 
@@ -381,6 +383,10 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       movers: state.movers ?? null,
       activity: mode === "live" ? (state.activity ?? []).slice(-150) : [],
       agentBoard: mode === "live" ? state.agentBoard ?? null : null,
+      mutations: [...(state.mutations ?? [])].slice(-60).reverse(),
+      desk: mode === "live" ? state.desk ?? null : null,
+      riskMatrix: mode === "live" ? [...riskMatrix(state, (a, p) => a.lastPrices[p.option?.occ ?? p.symbol] ?? p.entryPrice), ...ncRiskRows(state.newcoins)] : [],
+      newcoins: mode === "live" && state.newcoins ? newCoinView(state.newcoins) : null,
       practice: practiceSummary(state, Date.now()),
       alpaca: state.alpaca ? { ...state.alpaca, links: Object.keys(state.alpaca.links).length, slippage: slippage(state.alpaca) } : null,
       requestLog: state.requestLog,
@@ -446,5 +452,23 @@ function practiceSummary(state: BotState, now: number) {
     note: state.health.feeds["practice mode"]?.note ?? null,
     open: (a?.positions ?? []).filter((p) => p.strategyId === PRACTICE_ID).map((p) => ({ symbol: p.symbol, side: p.side, openedAt: new Date(p.entryTime).toISOString(), entry: p.entryPrice, stop: p.stop, target: p.target ?? null, partialTaken: !!p.partialTaken })),
     closed: (a?.trades ?? []).filter((t) => t.strategyId === PRACTICE_ID).map((t) => ({ symbol: t.symbol, openedAt: new Date(t.entryTime).toISOString(), closedAt: new Date(t.exitTime).toISOString(), entry: t.entryPrice, exit: t.exitPrice, why: t.exitReason })),
+  };
+}
+
+function newCoinView(b: NonNullable<BotState["newcoins"]>) {
+  const eq = ncEquity(b);
+  return {
+    startingBalance: b.startingBalance,
+    cash: b.cash,
+    equity: eq,
+    netPnl: eq - b.startingBalance,
+    positions: b.positions,
+    trades: [...b.trades].slice(-50).reverse(),
+    wins: b.trades.filter((t) => t.netPnl > 0).length,
+    losses: b.trades.filter((t) => t.netPnl <= 0).length,
+    equityCurve: b.equityCurve.slice(-300),
+    funnel: b.funnel,
+    totals: b.totals,
+    lastRunAt: b.lastRunAt,
   };
 }

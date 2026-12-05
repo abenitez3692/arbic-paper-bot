@@ -22,6 +22,7 @@ import { benchSymbolFor, updateBenchmarks, windowReturn } from "./benchmark.ts";
 import { refreshIntel, reviewerVerdict } from "./agents.ts";
 import { buildAgentBoard, logCheck, snapshotBefore } from "./activity.ts";
 import { DESK_SYMBOL, runDesk } from "./desk.ts";
+import { dexGet, stepNewCoins } from "./newcoins.ts";
 import { PRACTICE, liftLossStreak, practiceActive, practiceParams } from "./practice.ts";
 
 export const MAX_CATCHUP_MS = 3 * DAY;
@@ -314,6 +315,13 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
     if (f) state.desk = runDesk(f.cfg, f.ctx.series[DESK_SYMBOL], now) ?? state.desk ?? null;
   } catch (e) {
     recordError(state, "hold/flat desk", e);
+  }
+  try {
+    await stepNewCoins(state, now, dexGet);
+    const fn = state.newcoins?.funnel;
+    feed(state, "dexscreener", (fn?.scanned ?? 0) > 0, fn ? `${fn.scanned} new coins scanned, ${fn.survivors.length} passed${fn.notes.length ? ` (${fn.notes.join("; ").slice(0, 200)})` : ""}` : "no run");
+  } catch (e) {
+    recordError(state, "new-coin pipeline", e);
   }
   try {
     logCheck(state, before, ACCOUNTS, now);

@@ -234,6 +234,8 @@ export interface BotState {
   mutations?: import("./mutate.ts").MutationEntry[];
   /** The HOLD/FLAT desk: two paper books on the same Bitcoin candles and fees. */
   desk?: import("./desk.ts").DeskReport | null;
+  /** The new-coin gate pipeline's own $100 paper account (DexScreener listings). */
+  newcoins?: import("./newcoins.ts").NewCoinBook;
   /** The news agent's latest reading: free crypto headlines and the Fear & Greed index. */
   intel?: import("./agents.ts").Intel | null;
   /** Today's stock movers the stock accounts scan on top of their fixed lists. */

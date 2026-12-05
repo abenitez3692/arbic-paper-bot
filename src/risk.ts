@@ -37,6 +37,24 @@ export const RISK = deepFreeze({
   maxStopDistancePct: 0.15,
 });
 
+/** The new-coin paper account's limits (it has no tunable settings, so nothing can loosen these). */
+export const NEW_COIN_RISK = deepFreeze({
+  /** Each coin gets at most this share of the account, bought in three pieces. */
+  positionShare: 0.2,
+  pieces: 3,
+  maxOpen: 2,
+  /** Hard stop below the average entry. */
+  stopPct: 0.15,
+  /** No new buys once the day's closed trades have lost this share of the start. */
+  dailyLossPct: 0.1,
+  /** Sell whatever is left after this long. */
+  maxHoldHours: 24,
+  /** Sell at once if the pool's liquidity falls by this share from entry (rug guard). */
+  rugLiquidityDrop: 0.5,
+  /** Wait this long before buying the same coin again. */
+  cooldownHours: 6,
+});
+
 /** Writes the frozen limits over an account's live settings. Called on load and at every check. */
 export function enforceRisk(kind: StrategyKind, params: Record<string, number>): string[] {
   const fixed: string[] = [];

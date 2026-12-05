@@ -2,11 +2,15 @@
 //   - Every closed bar: the same tick() the Netlify version runs, so both make identical decisions.
 //   - Between bars: live prices (Coinbase stream for crypto, stock quotes every 15 seconds) move
 //     open positions and trigger stops and targets the moment they are touched.
+//   - Every NEWCOIN_RECHECK_SEC seconds (default 15, 0 turns it off): the new-coin pipeline rechecks its open coins
+//     and rescans listings, so its stops, ladder and rug guard react in seconds instead of at the next 15-minute check.
+//     DexScreener's free limit is 60 requests a minute and one recheck uses about 6, so stay at 10 seconds or more.
 //   - Once a day after the US close: back up the ledger, refresh the 30-day backtest, run learning.
 // PAPER ONLY: nothing here can reach a broker or exchange account. All data is public and read-only.
 import { BAR_MINUTES, ACCOUNTS, type AccountConfig } from "./config.ts";
 import type { BotState, Readings } from "./types.ts";
 import type { Storage } from "./storage.ts";
+import { dexGet, stepNewCoins } from "./newcoins.ts";
 import { loadState, saveState, dailyBackup } from "./store.ts";
 import { collectCharts, saveCharts } from "./charts.ts";
 import { closePosition, markPrice, equity } from "./engine.ts";
@@ -62,6 +66,20 @@ export class Bot {
     };
     scheduleNext();
     this.timers.push(setInterval(() => void this.pollStocks(), STOCK_POLL_MS));
+    const ncSec = Math.max(10, Number(process.env.NEWCOIN_RECHECK_SEC ?? 15));
+    if (process.env.NEWCOIN_RECHECK_SEC !== "0") {
+      let busy = false;
+      this.timers.push(
+        setInterval(() => {
+          if (busy || this.ticking) return;
+          busy = true;
+          void stepNewCoins(this.state, Date.now(), dexGet)
+            .then(() => this.schedule())
+            .catch((e) => recordError(this.state, "new-coin recheck", e))
+            .finally(() => (busy = false));
+        }, ncSec * 1000),
+      );
+    }
     this.connectCrypto();
     void this.check();
   }

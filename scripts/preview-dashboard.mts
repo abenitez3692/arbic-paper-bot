@@ -7,6 +7,11 @@ import { createRequire } from "node:module";
 import { FileStorage } from "../src/storage.ts";
 import { handle, type Backend } from "../src/web.ts";
 import { emptyState, normalize, loadState, saveState } from "../src/store.ts";
+import { stepNewCoins } from "../src/newcoins.ts";
+import { runDesk } from "../src/desk.ts";
+import { buildSeries } from "../src/series.ts";
+import { cryptoSessionKey } from "../src/time.ts";
+import { ACCOUNTS } from "../src/config.ts";
 
 const require = createRequire(process.argv[2] + "/");
 const { JSDOM, VirtualConsole } = require("jsdom");
@@ -26,6 +31,13 @@ s.activity = [
   { id: 3, at: now - 6 * 60000, kind: "check", title: "Check 40: scanned 24 coin-bars across 1 accounts · no trade", lines: [{ account: "Crypto Fast", text: "24 coin-bars", opened: 0, bars: 24 }] },
 ];
 s.agentBoard = { at: now - 6 * 60000, scanner: [{ symbol: "PEPE-USD", why: "volume 1.4x" }], trend: "Bitcoin is rising.", news: "Nothing severe.", risk: "1 open trade.", reviewer: "Keep current settings." };
+// Sample new-coin listings and a sample desk run.
+const mk = (sym: string, addr: string, o: Record<string, number> = {}) => ({ chainId: o.eth ? "ethereum" : "solana", pairAddress: "p" + addr, url: "https://dexscreener.com/solana/p" + addr, baseToken: { address: addr, symbol: sym }, priceUsd: String(o.price ?? 0.001), txns: { m5: { buys: 30, sells: 20 }, h1: { buys: o.b1 ?? 200, sells: o.s1 ?? 150 } }, volume: { m5: o.v5 ?? 8000, h1: 60000, h24: 400000 }, priceChange: { m5: o.m5 ?? 3, h1: o.h1 ?? 20 }, liquidity: { usd: o.liq ?? 80000 }, pairCreatedAt: now - 10 * 3600000 });
+const listing = [mk("MOON", "a1"), mk("THIN", "a2", { liq: 4000 }), mk("QUIET", "a3", { v5: 400 }), mk("BUNDL", "a4", { b1: 400, s1: 9 }), mk("DUMP", "a5", { h1: -15 }), mk("GASSY", "a6", { eth: 1 }), mk("ROCKET", "a7", { m5: 6, h1: 40 })];
+await stepNewCoins(s, now - 6 * 60000, async (u: string) => u.includes("token-profiles") ? listing.map((x) => ({ chainId: x.chainId, tokenAddress: x.baseToken.address })) : u.includes("token-boosts") ? [] : listing.filter((x) => u.includes("/" + x.chainId + "/")));
+const cs = Array.from({ length: 700 }, (_, i) => { const c = 90000 * (1 + 0.004 * Math.sin(i / 7) + (i % 37 === 0 ? -0.006 : 0) + 0.0005 * Math.sin(i / 3)); return { t: now - (700 - i) * 300000, o: c * 0.9995, h: c * 1.001, l: c * 0.999, c, v: 10 }; });
+s.desk = runDesk(ACCOUNTS.find((c) => c.id === "crypto-fast")!, buildSeries("BTC-USD", cs, { barMs: 300000, sessionKey: cryptoSessionKey }), now);
+s.mutations = [{ id: 1, at: now - 3600000, accountId: "crypto-fast", param: "minRelVol", from: 1.2, to: 1.0, verdict: "kept", why: "Unseen week net +$0.84 vs +$0.21 before; survives 1.5x fees and 2x slippage; no look-ahead." }, { id: 2, at: now - 3500000, accountId: "crypto-fast", param: "trailAtr", from: 1.5, to: 2, verdict: "rejected", why: "Unseen week no better (-$0.10 vs +$0.21)." }];
 await saveState(storage, s);
 
 const backend: Backend = {
@@ -56,7 +68,7 @@ const dom = new JSDOM(html, { url: "http://x/v/", runScripts: "dangerously", pre
 await new Promise((res) => setTimeout(res, 2500));
 const d = dom.window.document;
 const txt = (id: string) => (d.getElementById(id)?.textContent ?? "(missing)").replace(/\s+/g, " ").trim().slice(0, 220);
-for (const id of ["pb-st", "tl", "feed", "board", "agents", "k-total", "k-open", "practice-note", "check-note", "bt-note"]) console.log(id.padEnd(14), "|", txt(id));
+for (const id of ["tm-head", "pipe", "funnel", "main-hint", "main-card", "scan", "txtape", "alog", "sboard", "mlog", "guard", "books", "rounds", "hist-hint", "vsurf", "pb-st", "tl", "feed", "board", "agents", "k-total", "k-open", "practice-note", "check-note", "bt-note"]) console.log(id.padEnd(14), "|", txt(id));
 const order = [...d.querySelectorAll("main > *")].map((e: any) => e.id || e.className.split(" ")[0]);
 console.log("main order:", order.join(" > "));
 writeFileSync(join(tmpdir(), "dash-preview.html"), d.documentElement.outerHTML);
