@@ -371,6 +371,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       params: state.params,
       paramHistory: [...state.paramHistory].reverse(),
       sweep: state.sweep ?? null,
+      intel: state.intel ?? null,
       requestLog: state.requestLog,
       health: { ...h, uptimeMs: now - h.startedAt, ...backend.runtime(state) },
       rules: RULES,

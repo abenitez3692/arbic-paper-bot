@@ -18,6 +18,7 @@ import { et, dayKey, inStockSession, DAY, MIN, REG_OPEN, REG_CLOSE, EXT_OPEN } f
 import { round } from "./indicators.ts";
 import { SHADOWS, shadowCfg, shadowParams } from "./selective.ts";
 import { benchSymbolFor, updateBenchmarks, windowReturn } from "./benchmark.ts";
+import { refreshIntel, reviewerVerdict } from "./agents.ts";
 
 export const MAX_CATCHUP_MS = 3 * DAY;
 export const BACKTEST_DAYS = 30;
@@ -66,6 +67,8 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
 
   const params = state.params[cfg.id]!;
   const ctx = buildContext(cfg, raw, params, true);
+  ctx.intel = state.intel ?? null;
+  ctx.reviewer = reviewerVerdict(state, cfg.id, version(state, cfg.id));
   const market = BAR_MINUTES === 5 ? labMarketOf(cfg) : null; // lab strategies are tuned on 5-minute bars
   if (market) {
     const top = state.labRanking?.top[market] ?? [];
@@ -199,6 +202,8 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
   const failed = Object.keys(raw.failures);
   feed(state, `${cfg.id} crypto shift`, failed.length < base.universe.length, failed.length ? `${failed.length} coin(s) failed` : "Coinbase candles ok");
   const ctx = buildContext(base, raw, params, true);
+  ctx.intel = state.intel ?? null;
+  ctx.reviewer = reviewerVerdict(state, base.id, version(state, base.id));
   const times = stepTimes(ctx, last, now);
   ctx.diag = newDiag();
   for (const t of times) {
@@ -228,6 +233,13 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
 
 export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountConfig, ctx: StepContext) => void): Promise<void> {
   const ctxs: StepContext[] = [];
+  // News agent: free headlines and Fear & Greed, refreshed every 30 minutes.
+  try {
+    await refreshIntel(state, now);
+    feed(state, "news", (state.intel?.headlines.length ?? 0) > 0, state.intel?.notes.join("; ") || `${state.intel?.headlines.length ?? 0} headlines`);
+  } catch (e) {
+    recordError(state, "news agent", e);
+  }
   await Promise.all(
     ACCOUNTS.map(async (cfg) => {
       let fresh = false;

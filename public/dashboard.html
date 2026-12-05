@@ -148,6 +148,7 @@ table.sh tfoot td{font-weight:700;border-top:1px solid #33507f;border-bottom:0}
 @media (max-width:1100px){.split{grid-template-columns:1fr}.c2{display:none}}
 @media (max-width:640px){.c3{display:none}.tape{grid-template-columns:repeat(3,1fr)}.tape .v{font-size:16px}.tape .c.big{grid-column:span 3}.tape .c.big .v{font-size:24px}main{padding:8px}.panel.sheet{padding:8px}th,td{padding:5px 5px;font-size:12px}}
 .checknote div{display:flex;gap:8px;flex-wrap:wrap;margin:3px 0;font-size:12.5px}.checknote div b{min-width:150px}.checknote .cn-h{font-weight:600;margin-bottom:4px}.checknote .good{color:var(--good,#3ecf8e)}
+.team{border-left:3px solid var(--border,#ccc);padding:4px 10px;margin:6px 0 10px}.team div{margin:2px 0}
 </style>
 </head>
 <body>
@@ -209,7 +210,7 @@ table.sh tfoot td{font-weight:700;border-top:1px solid #33507f;border-bottom:0}
 <script>
 "use strict";
 const COLORS = ["var(--s1)","var(--s2)","var(--s3)","var(--s4)","var(--s5)"];
-const TABS = [["trades","Trades"],["grades","Grades & readiness"],["lab","Strategy lab"],["missed","Almost-trades"],["recaps","Daily & weekly recap"],["learning","What it learned"],["rules","Rules"],["health","Bot health"],["withdraw","Withdraw"]];
+const TABS = [["trades","Trades"],["grades","Grades & readiness"],["lab","Strategy lab"],["missed","Almost-trades"],["recaps","Daily & weekly recap"],["learning","Agents & learning"],["rules","Rules"],["health","Bot health"],["withdraw","Withdraw"]];
 const BASE = "{{BASE}}";
 let mode = "live", tab = "trades", data = null, acctFilter = "all", openRow = null, recapPeriod = "daily", recapKey = "", recapData = null;
 
@@ -260,7 +261,7 @@ const BLOCK_WORDS = {
   keyLevel: "wrong side of the prior close", emaTrend: "short-term trend (9 vs 20 EMA) didn't agree",
   relVolume: "volume too low", noVolumeSpike: "no volume spike (needs 2x average)", rsiBand: "RSI outside its range",
   overextended: "RSI too stretched", tooStretched: "too far from VWAP to chase", vwapSide: "wrong side of VWAP",
-  choppy: "choppy market", newsEvent: "big news event", shortsDisabled: "shorts off",
+  choppy: "choppy market", newsEvent: "big news event", newsAgainst: "bad-news headline on the coin", shortsDisabled: "shorts off",
   selVolume: "volume below the strict test", selTrend: "trend not strong enough", selHourTrend: "1-hour trend didn't agree",
   dailyLossLimit: "daily loss limit hit", lossStreak: "loss streak pause", maxOpenPositions: "already at max open trades",
   againstDaysMove: "against the day's move", notEnoughCash: "not enough cash",
@@ -677,7 +678,25 @@ function sweepHtml(sw) {
 }
 function readingsHtml(r) {
   if (!r) return "";
-  return `<div class="kv">${Object.entries(r).map(([k,v]) => `<div><b>${esc(k)}</b><span>${esc(typeof v === "number" ? px(v) : v)}</span></div>`).join("")}</div>`;
+  const team = Object.entries(r).filter(([k]) => k.startsWith("agent: "));
+  const rest = Object.entries(r).filter(([k]) => !k.startsWith("agent: "));
+  const teamHtml = team.length ? `<div class="team"><div class="lbl">Why: the agent team</div>${team.map(([k,v]) => `<div><b>${esc(k.slice(7))}</b> ${esc(v)}</div>`).join("")}</div>` : "";
+  return teamHtml + `<div class="kv">${rest.map(([k,v]) => `<div><b>${esc(k)}</b><span>${esc(typeof v === "number" ? px(v) : v)}</span></div>`).join("")}</div>`;
+}
+
+function teamHtml(intel) {
+  const jobs = `<ul class="muted">
+    <li><b>Scanner</b>: every check, ranks the 15 coins by unusual volume and the size of the move; the strongest are checked first.</li>
+    <li><b>Trend</b>: Bitcoin's 4-hour direction and the coin's own, on every trade.</li>
+    <li><b>News</b>: reads CoinDesk and Cointelegraph headlines and the Crypto Fear &amp; Greed index every 30 minutes; blocks new buys on a coin with a hack, exploit, delisting or insolvency headline in the last 6 hours.</li>
+    <li><b>Risk</b>: sizes every trade to risk about 1% of the account to the stop, smaller when the market is wild or after losses; at most 2 trades open per account and a daily loss stop.</li>
+    <li><b>Reviewer</b>: grades every trade and every skipped setup, re-tests looser and tighter rules every 6 hours, and puts live only what makes money after fees on weeks it never saw.</li></ul>`;
+  if (!intel) return `<h2>Agent team</h2>${jobs}<div class="empty">The news agent reads its first headlines at the next check.</div>`;
+  const fg = intel.fearGreed ? `Crypto Fear &amp; Greed: <b>${intel.fearGreed.value}</b> (${esc(intel.fearGreed.label)})` : "Fear &amp; Greed unavailable";
+  const tone = (h) => h.severe ? '<span class="neg">Severe</span>' : h.tone === "good" ? '<span class="pos">Positive</span>' : h.tone === "bad" ? '<span class="neg">Negative</span>' : '<span class="muted">Neutral</span>';
+  return `<h2>Agent team</h2>${jobs}<div style="margin:6px 0">${fg} · news read ${when(intel.at)}${intel.notes.length ? ` · <span class="muted">${esc(intel.notes.join("; "))}</span>` : ""}</div>
+    <div class="tablewrap"><table><thead><tr><th>When</th><th>Headline</th><th>Coins</th><th>Tone</th></tr></thead><tbody>${
+    intel.headlines.slice(0, 20).map((h) => `<tr><td>${when(h.at)}</td><td style="white-space:normal">${esc(h.title)} <span class="muted">(${esc(h.source)})</span></td><td>${esc(h.coins.map((c) => c.replace("-USD", "")).join(", "))}</td><td>${tone(h)}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">No headlines in the last 24 hours.</td></tr>'}</tbody></table></div>`;
 }
 
 function filtered(key) {
@@ -758,7 +777,8 @@ function renderView() {
   } else if (tab === "learning") {
     const hist = data.paramHistory;
     v.innerHTML = `<div class="filters"><button class="btn ghost" id="run-learn">Run learning now</button><span class="muted">Runs by itself every weekday after 4:30 PM ET. A button press is picked up at the next check. ${data.health.learningRunning ? "Running now…" : ""}</span></div>
-      ${sweepHtml(data.sweep)}
+      ${teamHtml(data.intel)}
+      <div style="margin-top:14px"></div>${sweepHtml(data.sweep)}
       <h2 style="margin-top:14px">Change log</h2>
       <p class="muted">Each day it tests small one-step changes. A change is kept only if it beats the current settings on the tuning days AND on later test days it never saw, with enough trades and no deeper drawdown. Safety settings (risk per trade, daily loss stop, position caps) are locked.</p>
       ${hist.length ? `<div class="tablewrap"><table><thead><tr><th>When</th><th>Account</th><th>Change</th><th>Kept?</th><th class="num">Tune score before → after</th><th class="num">Test score before → after</th><th class="num">Test trades</th><th class="num">Test P&amp;L before → after</th></tr></thead><tbody>${

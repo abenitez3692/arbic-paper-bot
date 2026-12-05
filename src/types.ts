@@ -227,6 +227,8 @@ export interface BotState {
   paramHistory: ParamChange[];
   /** Latest crypto tuning sweep (every 6 hours): every version tested and which one went live. */
   sweep?: import("./sweep.ts").SweepReport | null;
+  /** The news agent's latest reading: free crypto headlines and the Fear & Greed index. */
+  intel?: import("./agents.ts").Intel | null;
   health: Health;
   /** Last New York date each daily job ran, so a restart never runs a job twice. */
   jobs: Record<string, string>;

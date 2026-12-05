@@ -9,6 +9,7 @@ import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_O
 import { round } from "./indicators.ts";
 import { stepEnsemble } from "./lab.ts";
 import { CHOP_MIN_ER, SELECTIVE_MIN_ER, drawdownScale, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
+import { newsVerdict, reviewerVerdict, riskVerdict, scanOrder, stamp, trendVerdict, type Intel } from "./agents.ts";
 import { daysTo, modeledQuote, pickFromChain, pickModeled, realizedVol, type PickRules } from "./options.ts";
 
 export interface StepContext {
@@ -25,6 +26,10 @@ export interface StepContext {
   diag?: Diag;
   /** Fast accounts only: the lab strategies ranked best on unseen days, which may also open trades here. */
   ensemble?: string[];
+  /** Live only: the news agent's latest reading (headlines and Fear & Greed). */
+  intel?: Intel | null;
+  /** The reviewer agent's line for this account's settings. */
+  reviewer?: string;
 }
 
 type P = Record<string, number>;
@@ -294,7 +299,9 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
     if (!inStockSession(t - 1) || (minute >= EXT_CLOSE - 30 && minute < EXT_OPEN + 15)) return;
     if (a.watchlist.day !== stockSessionKey(t)) buildWatchlist(cfg, a, ctx, t, p.watchlistSize ?? 4);
   }
-  const symbols = isStock ? a.watchlist.symbols : cfg.universe;
+  // Scanner agent: crypto coins are checked strongest first (unusual volume x size of the move).
+  const scan = isStock ? null : scanOrder(cfg.universe, ctx.series, (x) => barAt(x, t));
+  const symbols = isStock ? a.watchlist.symbols : scan!.order;
   const mb = marketBias(ctx.bias, t);
   const blockedAll = canEnter(a, p);
 
@@ -330,6 +337,8 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       if (Number.isFinite(er) && er < (p.chopMinEr ?? CHOP_MIN_ER)) fails.push("choppy");
       const news = newsEvent(t);
       if (news) fails.push("newsEvent");
+      const nv = isStock ? null : newsVerdict(ctx.intel, sym, side, t);
+      if (nv?.block) fails.push(nv.block);
       // High-selectivity test: only take trades where every signal agrees strongly.
       const conf = confluence(s, i, side, mb.bias, er, rv);
       if (p.selective) {
@@ -362,6 +371,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         ...(isStock ? { watchlistScore: a.watchlist.scores?.[sym] ?? 0 } : {}),
       };
 
+      if (!isStock) stamp(readings, { scanner: scan?.rank.get(sym), trend: trendVerdict(s, i, ctx.bias, barAt(ctx.bias, t)), news: nv?.text, reviewer: ctx.reviewer ?? reviewerVerdict(undefined, a.id, version) });
       if (fails.length === 1) {
         noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
         continue;
@@ -375,6 +385,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         continue;
       }
       readings.sizeScale = round(vs * drawdownScale(a).scale, 3);
+      if (!isStock) stamp(readings, { risk: riskVerdict(c, stop, qty, equity(a), vs * drawdownScale(a).scale) });
       const reason =
         `${long ? "LONG" : "SHORT"} ${sym}: ${core}${p.selective ? ` (high-selectivity: ${conf.count} of ${conf.of} signals agree)` : ""}. Market bias ${mb.bias} (${mb.note}). ` +
         `Price ${long ? "above" : "below"} prior close ${fmt(pc)}, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}, volume ${rv.toFixed(1)}x average. ` +
@@ -461,7 +472,8 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
 
   // 2) New trades. Stocks: regular hours only, 9:45 AM to 3:30 PM, on today's top movers.
   if (isStock && (!inRegularSession(t - 1) || minute < REG_OPEN + 15 || minute > REG_CLOSE - 30)) return;
-  const movers = isStock ? topMovers(cfg, ctx, t, p.moversSize ?? 4) : cfg.universe.map((symbol) => ({ symbol, movePct: Number.NaN }));
+  const scan = isStock ? null : scanOrder(cfg.universe, ctx.series, (x) => barAt(x, t));
+  const movers = isStock ? topMovers(cfg, ctx, t, p.moversSize ?? 4) : scan!.order.map((symbol) => ({ symbol, movePct: Number.NaN }));
   const mb = marketBias(ctx.bias, t);
   const blockedAll = canEnter(a, p);
 
@@ -499,6 +511,8 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
       if (Number.isFinite(er) && er < (p.chopMinEr ?? CHOP_MIN_ER)) fails.push("choppy");
       const news = newsEvent(t);
       if (news) fails.push("newsEvent");
+      const nv = isStock ? null : newsVerdict(ctx.intel, sym, side, t);
+      if (nv?.block) fails.push(nv.block);
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
       if (ctx.diag) {
         ctx.diag.setups++;
@@ -528,6 +542,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
         ...(orb ? { openingHigh: round(orb.high, 6), openingLow: round(orb.low, 6) } : {}),
         ...(news ? { newsEvent: news } : {}),
       };
+      if (!isStock) stamp(readings, { scanner: scan?.rank.get(sym), trend: trendVerdict(s, i, ctx.bias, barAt(ctx.bias, t)), news: nv?.text, reviewer: ctx.reviewer ?? reviewerVerdict(undefined, a.id, version) });
       if (fails.length === 1) {
         noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
         continue;
@@ -540,6 +555,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
         continue;
       }
       readings.sizeScale = round(vs * drawdownScale(a).scale, 3);
+      if (!isStock) stamp(readings, { risk: riskVerdict(c, stop, qty, equity(a), vs * drawdownScale(a).scale) });
       const reason =
         `${long ? "LONG" : "SHORT"} ${sym}: ${core} on a volume spike (${rv.toFixed(1)}x average)` +
         `${Number.isFinite(movePct) ? `, a top mover today (${movePct > 0 ? "+" : ""}${movePct}%)` : ""}. ` +
