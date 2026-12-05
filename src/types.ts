@@ -229,6 +229,10 @@ export interface BotState {
   sweep?: import("./sweep.ts").SweepReport | null;
   /** The news agent's latest reading: free crypto headlines and the Fear & Greed index. */
   intel?: import("./agents.ts").Intel | null;
+  /** Today's stock movers the stock accounts scan on top of their fixed lists. */
+  movers?: import("./movers.ts").MoversState | null;
+  /** The Alpaca practice (paper) account mirror: orders copied from the simulator and their real fills. */
+  alpaca?: import("./alpaca.ts").AlpacaState | null;
   health: Health;
   /** Last New York date each daily job ran, so a restart never runs a job twice. */
   jobs: Record<string, string>;

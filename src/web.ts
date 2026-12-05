@@ -2,6 +2,7 @@
 // Netlify wraps it in a function, the own-computer server wraps it in node:http.
 // The dashboard password is chosen by the owner on the first visit and stored only as a salted hash.
 // The cookie-signing secret is generated on first use and kept in the bot's private storage.
+import { slippage } from "./alpaca.ts";
 import { createHmac, createHash, timingSafeEqual, randomBytes, scrypt as scryptCb } from "node:crypto";
 import { promisify } from "node:util";
 import { ACCOUNTS } from "./config.ts";
@@ -304,6 +305,9 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
             })),
           }
         : null,
+      // Public summary only: no balances.
+      alpacaPractice: { connected: state.alpaca?.connected ?? false, note: state.alpaca?.note ?? "No Alpaca practice keys yet.", ordersCopied: state.alpaca?.orders.length ?? 0, fillGap: slippage(state.alpaca) },
+      stockMovers: state.movers ? { at: state.movers.at, source: state.movers.source, symbols: state.movers.movers.map((m) => m.symbol), notes: state.movers.notes } : null,
     });
   }
 
@@ -372,6 +376,8 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       paramHistory: [...state.paramHistory].reverse(),
       sweep: state.sweep ?? null,
       intel: state.intel ?? null,
+      movers: state.movers ?? null,
+      alpaca: state.alpaca ? { ...state.alpaca, links: Object.keys(state.alpaca.links).length, slippage: slippage(state.alpaca) } : null,
       requestLog: state.requestLog,
       health: { ...h, uptimeMs: now - h.startedAt, ...backend.runtime(state) },
       rules: RULES,

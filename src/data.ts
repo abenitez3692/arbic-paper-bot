@@ -1,4 +1,5 @@
 // Read-only public market data. No API keys, no accounts, no order endpoints.
+// (The optional Alpaca practice-account copy lives in alpaca.ts and talks only to Alpaca's paper host.)
 //   Crypto:  Coinbase Exchange public candles   (api.exchange.coinbase.com, real time)
 //   Stocks:  Yahoo Finance public chart data    (query1/query2.finance.yahoo.com)
 //   Options: Cboe delayed quotes, 15-min delayed (cdn.cboe.com)

@@ -8,6 +8,7 @@ import { loadState, saveState, dailyBackup } from "../../src/store.ts";
 import { tick, dueJobs, runBacktest, runLearning, applyRequests, recordError, logRequest } from "../../src/core.ts";
 import { runSweep, sweepDue } from "../../src/sweep.ts";
 import { dayKey } from "../../src/time.ts";
+import { snapshotPositions, syncAlpaca } from "../../src/alpaca.ts";
 import { collectCharts, saveCharts } from "../../src/charts.ts";
 import type { StepContext } from "../../src/strategies.ts";
 
@@ -25,7 +26,10 @@ export default async (req: Request) => {
     const state = await loadState(storage, now);
     const asked = await applyRequests(storage, state, now);
     const ctxs: StepContext[] = [];
+    const before = snapshotPositions(state.live);
     await tick(state, now, (_cfg, ctx) => ctxs.push(ctx));
+    // Copy this check's trades to the Alpaca practice (paper) account, if its keys are set. Paper money only.
+    await syncAlpaca(state, before, Date.now()).catch((e) => recordError(state, "alpaca practice account", e));
     await saveState(storage, state);
     await saveCharts(storage, collectCharts(ctxs, now)).catch((e) => recordError(state, "charts", e));
     await dailyBackup(storage, state, dayKey(now)).catch((e) => recordError(state, "backup", e));

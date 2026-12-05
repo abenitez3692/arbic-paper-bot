@@ -1,6 +1,6 @@
 # ARBIC paper trading bot
 
-**Simulated money only.** No broker or exchange connection, no trading keys, no real orders. It reads free public prices and trades five $100 paper accounts:
+**Simulated money only.** No real orders and no real-money broker connection. Optional: every simulator trade can be copied to a free Alpaca paper (practice) account, locked to Alpaca's paper address and to paper keys only (see `src/alpaca.ts`). It reads free public prices and trades five $100 paper accounts:
 
 - Crypto Fast: quick VWAP trades, out within 4 hours
 - Crypto Momentum: volume-spike breakouts, out within 3 hours

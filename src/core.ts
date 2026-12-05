@@ -4,6 +4,7 @@
 // Each check replays every closed bar since the last one, so a check every 15 minutes makes the
 // same bar-by-bar decisions as one every 5 minutes; it just records them a little later.
 // PAPER ONLY: nothing here can reach a broker or exchange account. All data is public and read-only.
+import { refreshMovers, scanUniverse } from "./movers.ts";
 import { ACCOUNTS, BAR_MINUTES, type AccountConfig } from "./config.ts";
 import type { AccountState, BotState, CheckDiag } from "./types.ts";
 import type { Storage } from "./storage.ts";
@@ -59,6 +60,8 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
     recordError(state, cfg.id, new Error(`was offline since ${new Date(last).toISOString()}; only the last 3 days are replayed`));
     last = now - MAX_CATCHUP_MS;
   }
+  // Stock accounts also scan today's movers (and keep watching anything they still hold).
+  if (cfg.market === "stock") cfg = { ...cfg, universe: scanUniverse(cfg.universe, state, a.positions.filter((p) => p.market === "stock").map((p) => p.symbol)) };
   const raw = await fetchRaw(cfg, last, now);
   const failed = Object.keys(raw.failures);
   const source = cfg.market === "crypto" ? "Coinbase candles" : "Yahoo bars";
@@ -239,6 +242,15 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
     feed(state, "news", (state.intel?.headlines.length ?? 0) > 0, state.intel?.notes.join("; ") || `${state.intel?.headlines.length ?? 0} headlines`);
   } catch (e) {
     recordError(state, "news agent", e);
+  }
+  // Movers scanner: today's top stock gainers, losers and most-traded names (every 20 minutes while stocks trade).
+  if (ACCOUNTS.some((c) => c.market === "stock" && stockFeedOpen(now, c))) {
+    try {
+      await refreshMovers(state, now);
+      feed(state, "stock movers", (state.movers?.movers.length ?? 0) > 0, `${state.movers?.movers.length ?? 0} movers from ${state.movers?.source ?? "none"}${state.movers?.notes.length ? ` (${state.movers.notes.join("; ")})` : ""}`);
+    } catch (e) {
+      recordError(state, "movers", e);
+    }
   }
   await Promise.all(
     ACCOUNTS.map(async (cfg) => {

@@ -676,6 +676,25 @@ function sweepHtml(sw) {
       <div class="tablewrap"><table><thead><tr><th>Version</th><th class="num">Trades (30 days)</th><th class="num">Win rate</th><th class="num">After fees (30 days)</th><th class="num">Trades (30 days before)</th><th class="num">After fees (30 days before)</th></tr></thead><tbody>${
       a.rows.map((r) => `<tr${r.label === a.chosen ? ' style="font-weight:600"' : ""}><td>${esc(r.label)}${r.current ? ' <span class="muted">(was live)</span>' : ""}${r.label === a.chosen ? ' <span class="pos">← live now</span>' : ""}</td><td class="num">${r.recent.trades}</td><td class="num">${r.recent.winRate}%</td><td class="num">${signed(r.recent.netPnl)}</td><td class="num">${r.fresh ? r.fresh.trades : ""}</td><td class="num">${r.fresh ? signed(r.fresh.netPnl) : ""}</td></tr>`).join("")}</tbody></table></div>`).join("");
 }
+function moversHtml(m) {
+  if (!m) return `<h2>Stock movers</h2><div class="empty">The movers scanner reads today's list at the next check while stocks trade (Sunday 8 PM to Friday 8 PM New York).</div>`;
+  const lbl = { gainer: '<span class="pos">Gainer</span>', loser: '<span class="neg">Loser</span>', active: '<span class="muted">Most traded</span>' };
+  return `<h2>Stock movers · read ${when(m.at)} from ${esc(m.source)}</h2><p class="muted">Stocks Fast and Stocks Momentum scan these on top of their fixed lists, refreshed every 20 minutes. Under $2 or under 500,000 shares traded is skipped.${m.notes.length ? " " + esc(m.notes.join("; ")) : ""}</p>
+    <div class="tablewrap"><table><thead><tr><th>Symbol</th><th>List</th><th class="num">Price</th><th class="num">Change today</th><th class="num">Volume</th></tr></thead><tbody>${
+    m.movers.map((x) => `<tr><td><b>${esc(x.symbol)}</b></td><td>${lbl[x.list] ?? ""}</td><td class="num">${x.price != null ? px(x.price) : ""}</td><td class="num ${cls(x.changePct ?? 0)}">${x.changePct != null ? x.changePct.toFixed(2) + "%" : ""}</td><td class="num">${x.volume != null ? x.volume.toLocaleString() : ""}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">No movers found yet.</td></tr>'}</tbody></table></div>`;
+}
+function alpacaHtml(al) {
+  const how = `<p class="muted">Paper money only. Every simulator trade (crypto, and stocks from 9:30 AM to 4 PM New York; not shorts or options) is copied to your free Alpaca practice account, so real fills and real fees can be compared with the simulator. The bot only talks to Alpaca's practice address and refuses any key or account that is not a practice one.</p>`;
+  if (!al || !al.connected) return `<h2>Alpaca practice account</h2>${how}<div class="empty">${esc(al?.note || "Not connected yet. Add the two practice keys in Netlify (steps in the chat), then redeploy.")}</div>${al && al.errors.length ? `<div class="muted">Last error: ${esc(al.errors[al.errors.length-1].message)}</div>` : ""}`;
+  const a = al.account;
+  const gap = al.slippage.avgPct == null ? "no fills yet" : `${al.slippage.avgPct}% average over ${al.slippage.n} fills (positive means Alpaca filled worse than the simulator)`;
+  return `<h2>Alpaca practice account</h2>${how}
+    <div class="kv"><div><b>Account</b><span>${esc(a.number)} (${esc(a.status)})</span></div><div><b>Equity</b><span>${money(a.equity)}</span></div><div><b>Cash</b><span>${money(a.cash)}</span></div><div><b>Open copies</b><span>${al.links}</span></div><div><b>Fill gap</b><span>${esc(gap)}</span></div></div>
+    <div class="tablewrap"><table><thead><tr><th>When</th><th>Account</th><th>Symbol</th><th>Side</th><th class="num">Simulator price</th><th class="num">Alpaca fill</th><th>Status</th></tr></thead><tbody>${
+    [...al.orders].reverse().slice(0, 50).map((o) => `<tr><td>${when(o.at)}</td><td>${esc(shortName(o.account))}</td><td>${esc(o.symbol)}</td><td>${o.side === "buy" ? "Buy" : "Sell"}</td><td class="num">${px(o.simPrice)}</td><td class="num">${o.fillPrice != null ? px(o.fillPrice) : ""}</td><td>${esc(o.status)}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">No trades copied yet. The first one goes over when the simulator next opens a trade.</td></tr>'}</tbody></table></div>
+    ${al.skipped.length ? `<div class="muted">Not copied lately: ${esc(al.skipped.slice(-3).map((x) => `${x.symbol}: ${x.why}`).join(" · "))}</div>` : ""}
+    ${al.errors.length ? `<div class="muted">Last error: ${esc(al.errors[al.errors.length-1].message)}</div>` : ""}`;
+}
 function readingsHtml(r) {
   if (!r) return "";
   const team = Object.entries(r).filter(([k]) => k.startsWith("agent: "));
@@ -778,6 +797,8 @@ function renderView() {
     const hist = data.paramHistory;
     v.innerHTML = `<div class="filters"><button class="btn ghost" id="run-learn">Run learning now</button><span class="muted">Runs by itself every weekday after 4:30 PM ET. A button press is picked up at the next check. ${data.health.learningRunning ? "Running now…" : ""}</span></div>
       ${teamHtml(data.intel)}
+      <div style="margin-top:14px"></div>${alpacaHtml(data.alpaca)}
+      <div style="margin-top:14px"></div>${moversHtml(data.movers)}
       <div style="margin-top:14px"></div>${sweepHtml(data.sweep)}
       <h2 style="margin-top:14px">Change log</h2>
       <p class="muted">Each day it tests small one-step changes. A change is kept only if it beats the current settings on the tuning days AND on later test days it never saw, with enough trades and no deeper drawdown. Safety settings (risk per trade, daily loss stop, position caps) are locked.</p>

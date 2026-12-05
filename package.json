@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Paper-only (simulated) trading bot: five $100 accounts on live public market data. No broker connection, no real orders.",
+  "description": "Paper-only (simulated) trading bot: five $100 accounts on live public market data. No real orders: the only broker link is an optional copy to an Alpaca paper (practice) account.",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types test/*.test.ts"

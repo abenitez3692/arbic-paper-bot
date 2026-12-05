@@ -13,6 +13,7 @@ import { closePosition, markPrice, equity } from "./engine.ts";
 import { snapshot, type StepContext } from "./strategies.ts";
 import { tick, dueJobs, runBacktest, runLearning, recordError, applyWithdraw, applyRequests, shiftConfig } from "./core.ts";
 import { runSweep, sweepDue } from "./sweep.ts";
+import { snapshotPositions, syncAlpaca } from "./alpaca.ts";
 import { yahooQuote } from "./data.ts";
 import { dayKey, inRegularSession, MIN } from "./time.ts";
 import { indexAt } from "./series.ts";
@@ -85,7 +86,9 @@ export class Bot {
     try {
       const now = Date.now();
       const asked = await applyRequests(this.storage, this.state, now);
+      const before = snapshotPositions(this.state.live);
       await tick(this.state, now, (cfg, ctx) => this.lastCtx.set(cfg.id, ctx));
+      await syncAlpaca(this.state, before, Date.now()).catch((e) => recordError(this.state, "alpaca practice account", e));
       await saveState(this.storage, this.state);
       await saveCharts(this.storage, collectCharts(this.lastCtx.values(), now)).catch((e) => recordError(this.state, "charts", e));
       await dailyBackup(this.storage, this.state, dayKey(now)).catch((e) => recordError(this.state, "backup", e));
