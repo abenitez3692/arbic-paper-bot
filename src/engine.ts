@@ -84,10 +84,12 @@ function feeFor(cfg: AccountConfig, notional: number, qty: number, style: "limit
 }
 
 function slip(cfg: AccountConfig, price: number, side: Side, opening: boolean, style: "limit" | "market"): number {
-  if (style === "limit" || cfg.market === "option") return price;
-  // Buying (long entry / short exit) fills slightly higher; selling fills slightly lower.
+  if (cfg.market === "option") return price; // options fill at the quoted ask (buy) and bid (sell)
+  // Realistic fills: every fill crosses half the spread; market-style fills also slip.
+  // Buying (long entry / short exit) fills higher; selling fills lower.
+  const cost = (cfg.fees.spreadPct ?? 0) + (style === "market" ? cfg.fees.slippagePct : 0);
   const buying = (side === "long") === opening;
-  return price * (1 + (buying ? 1 : -1) * cfg.fees.slippagePct);
+  return price * (1 + (buying ? 1 : -1) * cost);
 }
 
 /** Opens a paper position. Returns null (and changes nothing) if cash or the no-leverage rule doesn't allow it. */

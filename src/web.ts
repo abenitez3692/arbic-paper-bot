@@ -10,6 +10,10 @@ import { recapAll, recapKeys, sinceStart, type Period } from "./recap.ts";
 import { gradeAccount, rankGrades, SCALE, WEIGHTS, READINESS, MIN_GRADED_TRADES, EARLY_TRADES } from "./grade.ts";
 import { equity, netProfit, totalWithdrawn, buyingPower } from "./engine.ts";
 import { metrics } from "./backtest.ts";
+import { SHADOWS, shadowById, shadowCfg } from "./selective.ts";
+import { vsMarket } from "./benchmark.ts";
+import { provenWinRate } from "./grade.ts";
+import type { Metrics } from "./types.ts";
 import { RULES } from "./rules.ts";
 import { LAB, labById } from "./lab.ts";
 import { SIGNALS } from "./signals.ts";
@@ -124,8 +128,13 @@ const notFound = () => send(404, "Not found", "text/plain; charset=utf-8");
 
 // ------------------------------------------------------------- views
 
-function accountView(a: AccountState, now: number, backtest: AccountState | null = null) {
-  const cfg = ACCOUNTS.find((c) => c.id === a.id) ?? labById(a.id)?.cfg;
+function cfgFor(id: string) {
+  const sh = shadowById(id);
+  return ACCOUNTS.find((c) => c.id === id) ?? labById(id)?.cfg ?? (sh ? shadowCfg(sh) : undefined);
+}
+
+function accountView(a: AccountState, now: number, backtest: AccountState | null = null, holdout: AccountState | null = null) {
+  const cfg = cfgFor(a.id);
   const lab = labById(a.id);
   return {
     id: a.id,
@@ -145,13 +154,13 @@ function accountView(a: AccountState, now: number, backtest: AccountState | null
     paramsVersion: a.paramsVersion,
     watchlist: a.watchlist,
     stats: metrics(a),
-    grade: gradeAccount(a, now, a.mode === "live" ? backtest : null),
+    grade: gradeAccount(a, now, a.mode === "live" ? backtest : null, { holdout: a.mode === "live" ? holdout : null, vs: a.mode === "live" && cfg ? vsMarket(cfg, a) : null }),
     positions: a.positions.map((p) => ({ ...p, lastPrice: a.lastPrices[p.option?.occ ?? p.symbol] ?? null })),
     trades: [...a.trades].reverse(),
     missed: [...a.missed].reverse(),
     cashFlows: [...a.cashFlows].reverse(),
     equityCurve: a.equityCurve,
-    cryptoShift: cfg && !lab && cfg.market !== "crypto" ? shiftSummary(a, now) : null,
+    cryptoShift: cfg && !lab && !shadowById(a.id) && cfg.market !== "crypto" ? shiftSummary(a, now) : null,
   };
 }
 
@@ -175,6 +184,51 @@ function shiftSummary(a: AccountState, now: number) {
 function labSummary(a: AccountState, now: number, backtest: AccountState | null = null) {
   const v = accountView(a, now, backtest);
   return { ...v, trades: v.trades.slice(0, 20), missed: [], equityCurve: v.equityCurve.filter((_, i, arr) => i % 4 === 0 || i === arr.length - 1) };
+}
+
+type Summary = Metrics & { provenWinRate: number };
+const summarize = (a: AccountState | null | undefined): Summary | null => {
+  if (!a) return null;
+  const m = metrics(a);
+  return { ...m, provenWinRate: provenWinRate(m.wins, m.trades) };
+};
+
+/** Win rate grouped by how many signals agreed when the trade opened (from trades that recorded it). */
+function byAgreement(accounts: (AccountState | null | undefined)[]) {
+  const groups: Record<string, { trades: number; wins: number; net: number }> = {};
+  for (const a of accounts) {
+    for (const t of a?.trades ?? []) {
+      const k = String(t.entryReadings?.signalsAgree ?? "");
+      if (!k) continue;
+      const g = (groups[k] ??= { trades: 0, wins: 0, net: 0 });
+      g.trades++;
+      if (t.netPnl > 0) g.wins++;
+      g.net += t.netPnl;
+    }
+  }
+  return Object.entries(groups)
+    .sort((x, y) => parseInt(y[0], 10) - parseInt(x[0], 10))
+    .map(([agree, g]) => ({ agree, trades: g.trades, winRate: g.trades ? Math.round((g.wins / g.trades) * 1000) / 10 : 0, provenWinRate: provenWinRate(g.wins, g.trades), netPnl: Math.round(g.net * 100) / 100 }));
+}
+
+/** The high-selectivity test next to the normal fast account it copies: live paper run, 30-day test and fresh weeks. */
+function selectiveView(state: BotState, now: number) {
+  return SHADOWS.map((def) => {
+    const cfg = shadowCfg(def);
+    const base = ACCOUNTS.find((c) => c.id === def.baseId)!;
+    const sh = state.shadow?.[def.id];
+    return {
+      id: def.id,
+      baseId: def.baseId,
+      name: cfg.name,
+      baseName: base.name,
+      live: { normal: summarize(state.live[def.baseId]), selective: summarize(sh) },
+      backtest: { normal: summarize(state.backtest?.[def.baseId]), selective: summarize(state.shadowBacktest?.[def.id]) },
+      fresh: { normal: summarize(state.holdout?.[def.baseId]), selective: summarize(state.shadowHoldout?.[def.id]) },
+      byAgreement: byAgreement([state.live[def.baseId], state.backtest?.[def.baseId], state.holdout?.[def.baseId]]),
+      account: sh ? accountView(sh, now, state.shadowBacktest?.[def.id] ?? null, state.shadowHoldout?.[def.id] ?? null) : null,
+    };
+  });
 }
 
 const STRATEGY_INFO = SIGNALS.map((s) => ({ id: s.id, name: s.name, summary: s.summary, source: s.source, license: s.license, use: s.use, markets: s.markets }));
@@ -242,7 +296,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
   // Recaps for a scheduled job: key in the X-Recap-Key header.
   if (path === "/api/recap" && backend.recapKey && safeEqual(req.headers.get("x-recap-key") ?? "", backend.recapKey)) {
     const state = await backend.getState();
-    if (url.searchParams.get("period") === "all") return json(200, { simulated: true, ...sinceStart(state.live, state.backtest, now) });
+    if (url.searchParams.get("period") === "all") return json(200, { simulated: true, ...sinceStart(state.live, state.backtest, now, state.holdout ?? null) });
     const period: Period = url.searchParams.get("period") === "weekly" ? "weekly" : "daily";
     return json(200, { simulated: true, ...recapAll(state.live, period, now, url.searchParams.get("key") ?? undefined) });
   }
@@ -267,12 +321,14 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       now,
       host: backend.host,
       checkEveryMinutes: backend.checkEveryMinutes,
-      accounts: rankGrades(ACCOUNTS.map((c) => src[c.id]).filter((a): a is AccountState => a != null).map((a) => accountView(a, now, state.backtest?.[a.id] ?? null))),
+      accounts: rankGrades(ACCOUNTS.map((c) => src[c.id]).filter((a): a is AccountState => a != null).map((a) => accountView(a, now, state.backtest?.[a.id] ?? null, state.holdout?.[a.id] ?? null))),
       lab: rankGrades(LAB.map((l) => labSrc[l.cfg.id]).filter((a): a is AccountState => a != null).map((a) => labSummary(a, now, state.labBacktest?.[a.id] ?? null))),
       gradingScale: { scale: SCALE, weights: WEIGHTS, readiness: READINESS, minGradedTrades: MIN_GRADED_TRADES, earlyTrades: EARLY_TRADES },
       labRanking: state.labRanking,
       strategies: STRATEGY_INFO,
       backtestMeta: state.backtestMeta,
+      holdoutMeta: state.holdoutMeta ?? null,
+      selective: mode === "live" ? selectiveView(state, now) : [],
       params: state.params,
       paramHistory: [...state.paramHistory].reverse(),
       requestLog: state.requestLog,
@@ -291,6 +347,12 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
     const state = await backend.getState();
     const id = url.searchParams.get("id") ?? "";
     const mode = url.searchParams.get("mode") === "backtest" ? "backtest" : "live";
+    const sh = shadowById(id);
+    if (sh) {
+      const a = mode === "live" ? state.shadow?.[id] : state.shadowBacktest?.[id];
+      if (!a) return json(404, { error: "not found" });
+      return json(200, accountView(a, now, mode === "live" ? (state.shadowBacktest?.[id] ?? null) : null, mode === "live" ? (state.shadowHoldout?.[id] ?? null) : null));
+    }
     const a = (mode === "live" ? state.lab : (state.labBacktest ?? {}))[id];
     if (!a) return json(404, { error: "not found" });
     return json(200, accountView(a, now, mode === "live" ? (state.labBacktest?.[id] ?? null) : null));
@@ -298,7 +360,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
 
   if (path === "/api/recap" && req.method === "GET") {
     const state = await backend.getState();
-    if (url.searchParams.get("period") === "all") return json(200, { simulated: true, ...sinceStart(state.live, state.backtest, now) });
+    if (url.searchParams.get("period") === "all") return json(200, { simulated: true, ...sinceStart(state.live, state.backtest, now, state.holdout ?? null) });
     const period: Period = url.searchParams.get("period") === "weekly" ? "weekly" : "daily";
     const mode = url.searchParams.get("mode") === "backtest" ? "backtest" : "live";
     const src = mode === "live" ? state.live : (state.backtest ?? {});

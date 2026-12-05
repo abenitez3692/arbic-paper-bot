@@ -9,8 +9,10 @@ export interface FeeModel {
   makerPct: number;
   /** Fee as a fraction of notional on market-style fills (stops, time exits, momentum exits). */
   takerPct: number;
-  /** Assumed slippage as a fraction of price on market-style fills. */
+  /** Assumed slippage as a fraction of price on market-style fills (stops, time exits), on top of the spread. */
   slippagePct: number;
+  /** Half the bid-ask spread as a fraction of price: every fill pays it, limit fills included. */
+  spreadPct: number;
   /** Per options contract, each side. */
   perContract: number;
   /** Annual borrow cost for short positions, as a fraction (paper only). */
@@ -37,7 +39,9 @@ export interface AccountConfig {
 const ROBINHOOD_CRYPTO: FeeModel = {
   makerPct: 0.005,
   takerPct: 0.0095,
-  slippagePct: 0.0005,
+  // Realistic fills: half-spread of 0.06% (BTC and ETH are tighter, XRP and DOGE wider) plus 0.10% slippage on stops and other market exits.
+  slippagePct: 0.001,
+  spreadPct: 0.0006,
   perContract: 0,
   // Robinhood Crypto has no shorting; borrow modeled on a typical exchange margin rollover (~0.02% per 4 hours).
   shortBorrowAnnual: 0.0002 * 6 * 365,
@@ -49,7 +53,9 @@ const ROBINHOOD_CRYPTO: FeeModel = {
 const ROBINHOOD_STOCKS: FeeModel = {
   makerPct: 0,
   takerPct: 0,
-  slippagePct: 0.0003,
+  // Realistic fills: half-spread of 0.02% on these large, busy stocks plus 0.05% slippage on market exits.
+  slippagePct: 0.0005,
+  spreadPct: 0.0002,
   perContract: 0,
   shortBorrowAnnual: 0.02, // easy-to-borrow large caps; Robinhood charges a variable rate / 360 per day
   settlesNextDay: true,
@@ -60,6 +66,7 @@ const ROBINHOOD_OPTIONS: FeeModel = {
   makerPct: 0,
   takerPct: 0,
   slippagePct: 0,
+  spreadPct: 0, // options already buy at the ask and sell at the bid
   perContract: 0.04,
   shortBorrowAnnual: 0,
   settlesNextDay: true,
@@ -154,6 +161,8 @@ export const DEFAULT_PARAMS: Record<StrategyKind, Record<string, number>> = {
     maxHoldDays: 10,
     positionPct: 0.3,
     maxOpen: 3,
+    dailyLossPct: 0.04,
+    maxConsecLosses: 3,
   },
   vwap_trend_6h: {
     channel: 20,
@@ -163,6 +172,8 @@ export const DEFAULT_PARAMS: Record<StrategyKind, Record<string, number>> = {
     riskPct: 0.02,
     maxPositionPct: 0.5,
     maxOpen: 2,
+    dailyLossPct: 0.04,
+    maxConsecLosses: 3,
   },
   vwap_options: {
     minDte: 14,
@@ -174,6 +185,8 @@ export const DEFAULT_PARAMS: Record<StrategyKind, Record<string, number>> = {
     stopLossPct: 0.35,
     exitDte: 5,
     vwapPeriod: 20,
+    dailyLossPct: 0.2, // one stopped-out contract ends the day
+    maxConsecLosses: 2,
   },
 };
 

@@ -11,6 +11,7 @@ import { barAt, canEnter, exitIfHit, sizeByRisk, snapshot, resolveMissed, stepTi
 import { SIGNALS, extra, signalById, type LabMarket, type SignalStrategy } from "./signals.ts";
 import type { Series } from "./series.ts";
 import { metrics } from "./backtest.ts";
+import { CHOP_MIN_ER, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
 import { buildContext, type RawData } from "./feeds.ts";
 import { et, inRegularSession, DAY } from "./time.ts";
 import { round } from "./indicators.ts";
@@ -114,7 +115,10 @@ function tryEntry(cfg: AccountConfig, a: AccountState, sig: SignalStrategy, mark
   // A stop on the wrong side of price (or at it) means the signal is not tradable.
   if (!Number.isFinite(e.stop) || (long ? e.stop >= c : e.stop <= c)) return false;
   if (e.target != null && (long ? e.target <= c : e.target >= c)) return false;
-  const qty = sizeByRisk(a, cfg, c, e.stop, p.riskPct!, p.maxPositionPct!, t);
+  // Market-mood filter: no new trades in choppy markets or around big news events.
+  const er = efficiencyRatio(s, i);
+  if ((Number.isFinite(er) && er < CHOP_MIN_ER) || newsEvent(t)) return false;
+  const qty = sizeByRisk(a, cfg, c, e.stop, p.riskPct!, p.maxPositionPct!, t, volScale(s, i));
   if (qty <= 0) return false;
   const reason = `${long ? "LONG" : "SHORT"} ${s.symbol}${tag}: ${sig.name}. ${e.why}. Stop ${round(e.stop, 6)}${e.target != null ? `, target ${round(e.target, 6)}` : ", no fixed target"}.`;
   const readings: Readings = { ...snapshot(s, i), ...e.readings, strategy: sig.name, stop: round(e.stop, 6), ...(e.target != null ? { target: round(e.target, 6) } : {}) };
@@ -211,6 +215,8 @@ export interface LabRow {
   whole: Metrics;
   earlier: Metrics;
   unseen: Metrics;
+  /** The 30 days before the ranking window, which the ranking never saw (null until it has run). */
+  fresh: Metrics | null;
   ranked: boolean;
   /** Why it was or wasn't ranked, in plain English. */
   verdict: string;
@@ -227,7 +233,7 @@ export interface LabRanking {
 }
 
 /** Ranks lab accounts that already ran over (from, to]. */
-export function rankLab(accounts: Record<string, AccountState>, from: number, to: number, now: number): LabRanking {
+export function rankLab(accounts: Record<string, AccountState>, from: number, to: number, now: number, holdout: Record<string, AccountState> | null = null, holdWin: { from: number; to: number } | null = null): LabRanking {
   const split = to - LAB_UNSEEN_DAYS * DAY;
   const rows: LabRow[] = [];
   for (const lab of LAB) {
@@ -236,14 +242,18 @@ export function rankLab(accounts: Record<string, AccountState>, from: number, to
     const whole = metrics(a, from, to);
     const earlier = metrics(a, from, split);
     const unseen = metrics(a, split, to);
+    const h = holdout?.[lab.cfg.id];
+    const fresh = h && holdWin ? metrics(h, holdWin.from, holdWin.to) : null;
     let verdict: string;
     let ranked = false;
     if (earlier.trades < LAB_MIN_TRADES.earlier || unseen.trades < LAB_MIN_TRADES.unseen) verdict = `Too few trades to judge (${earlier.trades} earlier, ${unseen.trades} unseen)`;
     else if (earlier.score <= 0) verdict = "Lost money (after drawdown penalty) on the earlier 20 days";
     else if (unseen.score <= 0) verdict = "Made money on the earlier days but not on the 10 unseen days";
+    else if (holdout && (!fresh || fresh.trades < LAB_MIN_TRADES.unseen)) verdict = `Not proven on fresh weeks (${fresh?.trades ?? 0} trades there)`;
+    else if (fresh && fresh.score <= 0) verdict = "Made money in the last 30 days but lost on the fresh weeks before them: likely a lucky streak";
     else {
       ranked = true;
-      verdict = "Made money on both windows";
+      verdict = holdout ? "Made money on all three windows, including fresh weeks" : "Made money on both windows";
     }
     rows.push({
       accountId: lab.cfg.id,
@@ -256,6 +266,7 @@ export function rankLab(accounts: Record<string, AccountState>, from: number, to
       whole,
       earlier,
       unseen,
+      fresh,
       ranked,
       verdict,
     });
@@ -273,7 +284,8 @@ export function rankLab(accounts: Record<string, AccountState>, from: number, to
     note:
       `BACKTEST RANKING: each strategy replayed over the last ${LAB_EARLIER_DAYS + LAB_UNSEEN_DAYS} days of real prices. Only strategies that made money on the ` +
       `earlier ${LAB_EARLIER_DAYS} days AND on the last ${LAB_UNSEEN_DAYS} days (with at least ${LAB_MIN_TRADES.earlier} and ${LAB_MIN_TRADES.unseen} trades) are ranked; ` +
-      `the top ${LAB_TOP_N} per market also trade inside the fast accounts. If none qualify, the fast accounts use only their own VWAP rules.`,
+      `they must also make money on the 30 fresh days before that window, which the ranking never saw. ` +
+      `The top ${LAB_TOP_N} per market also trade inside the fast accounts. If none qualify, the fast accounts use only their own VWAP rules.`,
   };
 }
 

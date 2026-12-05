@@ -361,7 +361,7 @@ function gradePanel(a) {
     <div>
       <div class="gsum">${gradeBadge(g, true)}<div class="t"><b>${esc(x.graded ? `${x.label} · ${x.score} of 100` : x.label)}</b><br>${g.rank ? `Ranked #${g.rank} of ${g.rankOf} accounts` : ""}${x.early && x.graded ? " · early grade, under " + (data.gradingScale?.earlyTrades ?? 30) + " trades" : ""}<br>Last 7 days: ${w.graded ? `${esc(w.grade)} (${w.score})` : esc(w.label.toLowerCase())} ${trendArrow(g.trend)}</div></div>
       ${x.graded ? `<div class="parts">${part("edge","Proven win edge")}${part("profitFactor","Profit factor")}${part("drawdown","Small drops")}${part("returns","Return")}</div>` : '<p class="muted">The grade starts after ' + (data.gradingScale?.minGradedTrades ?? 10) + ' closed trades.</p>'}
-      <div class="kv"><div><b>Win rate</b><span>${x.winRate}%</span></div><div><b>Proven win rate</b><span>${x.provenWinRate}%</span></div><div><b>Needs to break even</b><span>${x.breakEvenWinRate}%</span></div><div><b>Profit factor</b><span>${x.profitFactor}</span></div></div>
+      <div class="kv"><div><b>Win rate</b><span>${x.winRate}%</span></div><div><b>Proven win rate</b><span>${x.provenWinRate}%</span></div><div><b>Needs to break even</b><span>${x.breakEvenWinRate}%</span></div><div><b>Profit factor</b><span>${x.profitFactor}</span></div>${freshCell(g.freshWeeks)}${vsCell(g.vsMarket)}</div>
     </div>
     <div>
       <div class="gsum">${r.meets ? '<span class="ready-badge">Meets readiness</span>' : `<span class="notready-badge">Readiness ${r.pct}%</span>`}<span class="t">${esc(r.summary)}</span></div>
@@ -369,6 +369,38 @@ function gradePanel(a) {
       <p class="muted" style="font-size:12px;margin:8px 0 0">"Proven" is the lowest win rate its record supports with 95% confidence, so a few lucky wins can't pass. Paper only: the bot never trades real money.</p>
     </div>
   </div>`;
+}
+function freshCell(f) {
+  if (!f) return `<div><b>Fresh weeks</b><span class="muted">runs with the daily test</span></div>`;
+  return `<div><b>Fresh weeks (never tuned on)</b><span class="${cls(f.netPnl)}">${f.trades} trades, ${f.trades ? f.winRate + "% won, " : ""}${signed(f.netPnl)}</span></div>`;
+}
+function vsCell(m) {
+  if (!m) return "";
+  if (m.marketPct == null) return `<div><b>Vs ${esc(m.name)}</b><span class="muted">waiting for the market price</span></div>`;
+  return `<div><b>Vs ${esc(m.name)}</b><span class="${m.beats ? "pos" : "neg"}">${m.accountPct >= 0 ? "+" : ""}${m.accountPct}% vs ${m.marketPct >= 0 ? "+" : ""}${m.marketPct}%</span></div>`;
+}
+const vsShort = (m) => !m || m.marketPct == null ? '<span class="muted">—</span>' : `<span class="${m.beats ? "pos" : "neg"}">${m.beats ? "Beats" : "Behind"}</span> <span class="muted">${m.marketPct >= 0 ? "+" : ""}${m.marketPct}%</span>`;
+const mCells = (m) => m ? `<td class="num">${m.trades}</td><td class="num">${m.trades ? m.winRate + "%" : "—"}</td><td class="num c3">${m.trades ? m.provenWinRate + "%" : "—"}</td><td class="num ${cls(m.netPnl)}">${signed(m.netPnl)}</td><td class="num c2">${m.trades ? m.profitFactor : "—"}</td>` : '<td colspan="5" class="muted">not run yet</td>';
+function selectiveHtml() {
+  const list = data.selective ?? [];
+  if (!list.length) return "";
+  return `<h3 style="font-size:14px;margin:16px 0 6px">High-selectivity test</h3>
+    <p class="muted">Two extra $100 paper accounts copy the quick crypto and stock accounts but only trade when every signal agrees: strong volume (1.5x normal), a clearly trending market, the 1-hour trend, plus all the usual checks. These numbers are what it actually gets. No win rate is promised: a 90%+ win rate made of tiny wins and big losses can still lose money, so grades and readiness go by profit after fees and drops, not win rate alone.</p>
+    ${list.map((x) => `<div class="tablewrap" style="margin-top:8px"><table class="sh"><thead><tr><th>${esc(shortName(x.baseId))}</th><th colspan="5">Normal rules</th><th colspan="5">High-selectivity</th></tr><tr><th>Run</th><th class="num">Trades</th><th class="num">Win %</th><th class="num c3">Proven win %</th><th class="num">Profit</th><th class="num c2">Profit factor</th><th class="num">Trades</th><th class="num">Win %</th><th class="num c3">Proven win %</th><th class="num">Profit</th><th class="num c2">Profit factor</th></tr></thead><tbody>
+      <tr><td>Live paper</td>${mCells(x.live.normal)}${mCells(x.live.selective)}</tr>
+      <tr><td>30-day test</td>${mCells(x.backtest.normal)}${mCells(x.backtest.selective)}</tr>
+      <tr><td>Fresh weeks</td>${mCells(x.fresh.normal)}${mCells(x.fresh.selective)}</tr>
+    </tbody></table></div>
+    ${x.byAgreement.length ? `<div class="kv" style="margin-top:6px">${x.byAgreement.map((g) => `<div><b>${esc(g.agree)} signals agree</b><span>${g.trades} trades, ${g.winRate}% won (${g.provenWinRate}% proven), <span class="${cls(g.netPnl)}">${signed(g.netPnl)}</span></span></div>`).join("")}</div>` : ""}`).join("")}`;
+}
+function protectionsHtml() {
+  return `<h3 style="font-size:14px;margin:16px 0 6px">Protections on every account</h3><ul class="checks">
+    <li><span class="ic y">✓</span><span><b>Realistic fills:</b> every fill pays half the bid-ask spread (crypto 0.06%, stocks 0.02%), stops and market exits also slip (crypto 0.10%, stocks 0.05%), and a profit target only fills if price trades through it.</span><span></span></li>
+    <li><span class="ic y">✓</span><span><b>Loss limits:</b> each account stops for the day after a set loss (3% quick accounts, 4% swing and trend, one stopped-out option) or a losing streak. Trades shrink when the market is moving wildly (down to half size) and after a drop from the account's high (half size at -10%, quarter at -20%).</span><span></span></li>
+    <li><span class="ic y">✓</span><span><b>Market-mood filter:</b> no new trades when the market is choppy (going back and forth instead of trending), during the CPI inflation report (8:00 to 10:30 AM New York) or a Fed rate decision (1:00 to 4:30 PM New York). The stock swing account skips those whole days.</span><span></span></li>
+    <li><span class="ic y">✓</span><span><b>Fresh-weeks retest:</b> every day, today's settings are replayed on the 30 days before the days they were tuned on. Readiness needs those fresh weeks to be profitable too, and a lab method that only won in its ranking window is dropped.</span><span></span></li>
+    <li><span class="ic y">✓</span><span><b>Beat-the-market score:</b> each account is compared with simply holding Bitcoin (crypto) or the S&amp;P 500 (stocks and options) since it started. If it can't beat that, it isn't ready.</span><span></span></li>
+  </ul>${data.holdoutMeta ? `<p class="muted" style="font-size:12px">${esc(data.holdoutMeta.note)} Last run ${when(data.holdoutMeta.ranAt)}.</p>` : `<p class="muted" style="font-size:12px">The fresh-weeks retest runs with the next daily test.</p>`}`;
 }
 const labelOf = (x) => (x.option && x.option.occ) ? x.option.occ : x.symbol;
 const underOf = (x) => (x.option && x.option.underlying) ? x.option.underlying : x.symbol;
@@ -627,8 +659,8 @@ function renderView() {
   } else if (tab === "grades") {
     const gs = data.gradingScale ?? {}, R = gs.readiness ?? {};
     const rankRows = (list, isLab) => list.slice().sort((x, y) => (x.grade?.rank ?? 99) - (y.grade?.rank ?? 99)).map((a) => { const x = a.grade.allTime;
-      return `<tr class="${isLab ? "" : "click"}" data-id="${esc(a.id)}"><td class="num">${a.grade.rank ?? "—"}</td><td><b>${esc(isLab ? a.name : shortName(a.id))}</b>${isLab ? "" : `<div class="ty muted" style="font-size:11px">${esc(TYPE[a.id] ?? "")}</div>`}</td><td>${gradeBadge(a.grade)} ${trendArrow(a.grade.trend)}</td><td class="num">${x.graded ? x.score + (x.early ? "*" : "") : "—"}</td><td class="num c2">${x.trades}</td><td class="num">${x.trades ? x.winRate + "%" : "—"}</td><td class="num c3">${x.trades ? x.provenWinRate + "%" : "—"}</td><td class="num c2">${x.profitFactor}</td><td class="num c2">${x.maxDrawdownPct}%</td><td>${readyCell(a.grade)}</td></tr>`; }).join("");
-    const head = '<thead><tr><th class="num">Rank</th><th>Account</th><th>Grade</th><th class="num">Score</th><th class="num c2">Trades</th><th class="num">Win %</th><th class="num c3">Proven win %</th><th class="num c2">Profit factor</th><th class="num c2">Max drop</th><th>Readiness</th></tr></thead>';
+      return `<tr class="${isLab ? "" : "click"}" data-id="${esc(a.id)}"><td class="num">${a.grade.rank ?? "—"}</td><td><b>${esc(isLab ? a.name : shortName(a.id))}</b>${isLab ? "" : `<div class="ty muted" style="font-size:11px">${esc(TYPE[a.id] ?? "")}</div>`}</td><td>${gradeBadge(a.grade)} ${trendArrow(a.grade.trend)}</td><td class="num">${x.graded ? x.score + (x.early ? "*" : "") : "—"}</td><td class="num c2">${x.trades}</td><td class="num">${x.trades ? x.winRate + "%" : "—"}</td><td class="num c3">${x.trades ? x.provenWinRate + "%" : "—"}</td><td class="num c2">${x.profitFactor}</td><td class="num c2">${x.maxDrawdownPct}%</td><td>${vsShort(a.grade.vsMarket)}</td><td>${readyCell(a.grade)}</td></tr>`; }).join("");
+    const head = '<thead><tr><th class="num">Rank</th><th>Account</th><th>Grade</th><th class="num">Score</th><th class="num c2">Trades</th><th class="num">Win %</th><th class="num c3">Proven win %</th><th class="num c2">Profit factor</th><th class="num c2">Max drop</th><th>Vs market</th><th>Readiness</th></tr></thead>';
     v.innerHTML = `<p class="muted">Every account grades itself at each check from its own closed trades, then they're ranked best to worst. Tap an account to see its breakdown. * means an early grade (under ${gs.earlyTrades ?? 30} trades).</p>
       <div class="tablewrap"><table class="sh">${head}<tbody>${rankRows(data.accounts, false)}</tbody></table></div>
       <div class="grid2" style="margin-top:14px">
@@ -639,8 +671,12 @@ function renderView() {
           <li><span class="ic y">•</span><span>Proven win rate (95% confidence) above the win rate it needs to break even</span><span></span></li>
           <li><span class="ic y">•</span><span>Profit factor at least ${R.profitFactor}, biggest drop under ${R.maxDrawdownPct}%, in profit after fees</span><span></span></li>
           <li><span class="ic y">•</span><span>The 30-day test agrees (profit factor at least ${R.backtestProfitFactor})</span><span></span></li>
+          <li><span class="ic y">•</span><span>It holds up on fresh weeks it was never tuned on (profit factor at least ${R.freshProfitFactor}, in profit)</span><span></span></li>
+          <li><span class="ic y">•</span><span>It beats simply holding Bitcoin or the S&amp;P 500 over the same time</span><span></span></li>
         </ul><p class="muted" style="font-size:12px">Readiness is a paper record only. The bot never connects to a broker or places a real trade.</p></div>
       </div>
+      ${selectiveHtml()}
+      ${protectionsHtml()}
       ${(data.lab ?? []).length ? `<h3 style="font-size:14px;margin:16px 0 6px">Strategy lab ranking</h3><div class="tablewrap scroll"><table class="sh">${head}<tbody>${rankRows(data.lab, true)}</tbody></table></div>` : ""}`;
     v.querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => openAccount(tr.dataset.id));
   } else if (tab === "lab") {
@@ -649,12 +685,12 @@ function renderView() {
     const info = Object.fromEntries((data.strategies ?? []).map((x) => [x.id, x]));
     const rows = rk ? rk.rows.slice().sort((a,b) => (b.ranked - a.ranked) || (b.unseen.score - a.unseen.score)) : [];
     const top = rk ? [...(rk.top.crypto ?? []), ...(rk.top.stock ?? [])] : [];
-    v.innerHTML = `<p class="muted">Ten trading methods found on GitHub, rebuilt from their rules and each given its own $100 paper account next to VWAP. They're ranked on the 30-day test: the first 20 days, then 10 days they never saw. Only methods that made money in both stretches get ranked, and the top 3 per market also trade inside the quick crypto and stock accounts.</p>
+    v.innerHTML = `<p class="muted">Ten trading methods found on GitHub, rebuilt from their rules and each given its own $100 paper account next to VWAP. They're ranked on the 30-day test: the first 20 days, then 10 days they never saw, then checked on 30 fresh days before that. Only methods that made money in all three stretches get ranked, and the top 3 per market also trade inside the quick crypto and stock accounts.</p>
       ${rk ? `<p class="muted">${esc(rk.note)} Ranked ${when(rk.ranAt)}.</p>` : `<div class="empty">The ranking appears after the first 30-day test runs.</div>`}
-      ${rows.length ? `<div class="tablewrap"><table><thead><tr><th>Method</th><th>Market</th><th>Trading live?</th><th class="num">Live balance</th><th class="num">First 20 days</th><th class="num">Last 10 days</th><th class="num">Trades</th><th>Verdict</th></tr></thead><tbody>${
+      ${rows.length ? `<div class="tablewrap"><table><thead><tr><th>Method</th><th>Market</th><th>Trading live?</th><th class="num">Live balance</th><th class="num">First 20 days</th><th class="num">Last 10 days</th><th class="num">Fresh weeks</th><th class="num">Trades</th><th>Verdict</th></tr></thead><tbody>${
         rows.map((r) => { const a = byId[r.accountId]; const on = top.includes(r.strategyId) && (rk.top[r.market] ?? []).includes(r.strategyId);
-          return `<tr class="click" data-id="${esc(r.accountId)}"><td>${esc(r.name)}</td><td>${r.market === "crypto" ? "Crypto" : "Stocks"}</td><td>${on ? '<span class="tag on">Top 3</span>' : '<span class="tag">Watching</span>'}</td><td class="num">${a ? money(a.equity) : "—"}</td><td class="num ${cls(r.earlier.netPnl)}">${signed(r.earlier.netPnl)}</td><td class="num ${cls(r.unseen.netPnl)}">${signed(r.unseen.netPnl)}</td><td class="num">${r.whole.trades}</td><td class="muted" style="white-space:normal">${esc(r.verdict)}</td></tr>${
-          openRow === r.accountId ? `<tr class="detail"><td colspan="8"><p>${esc(info[r.strategyId]?.summary ?? "")}</p><div class="kv"><div><b>Source</b><span>${esc(r.source)}</span></div><div><b>License</b><span>${esc(r.license)}</span></div><div><b>Used as</b><span>${r.use === "rules" ? "exact rules" : "idea only"}</span></div><div><b>Win rate (30 days)</b><span>${r.whole.winRate}%</span></div><div><b>Worst dip</b><span>${r.whole.maxDrawdownPct}%</span></div></div>${a && a.trades.length ? `<div class="lbl muted">Latest live trades</div><div class="kv">${a.trades.slice(0,8).map((t) => `<div><b>${esc(t.symbol)} ${when(t.exitTime)}</b><span class="${cls(t.netPnl)}">${signed(t.netPnl)}</span></div>`).join("")}</div>` : ""}</td></tr>` : ""}`; }).join("")}</tbody></table></div>` : ""}`;
+          return `<tr class="click" data-id="${esc(r.accountId)}"><td>${esc(r.name)}</td><td>${r.market === "crypto" ? "Crypto" : "Stocks"}</td><td>${on ? '<span class="tag on">Top 3</span>' : '<span class="tag">Watching</span>'}</td><td class="num">${a ? money(a.equity) : "—"}</td><td class="num ${cls(r.earlier.netPnl)}">${signed(r.earlier.netPnl)}</td><td class="num ${cls(r.unseen.netPnl)}">${signed(r.unseen.netPnl)}</td><td class="num ${r.fresh ? cls(r.fresh.netPnl) : ""}">${r.fresh ? signed(r.fresh.netPnl) : "—"}</td><td class="num">${r.whole.trades}</td><td class="muted" style="white-space:normal">${esc(r.verdict)}</td></tr>${
+          openRow === r.accountId ? `<tr class="detail"><td colspan="9"><p>${esc(info[r.strategyId]?.summary ?? "")}</p><div class="kv"><div><b>Source</b><span>${esc(r.source)}</span></div><div><b>License</b><span>${esc(r.license)}</span></div><div><b>Used as</b><span>${r.use === "rules" ? "exact rules" : "idea only"}</span></div><div><b>Win rate (30 days)</b><span>${r.whole.winRate}%</span></div><div><b>Worst dip</b><span>${r.whole.maxDrawdownPct}%</span></div></div>${a && a.trades.length ? `<div class="lbl muted">Latest live trades</div><div class="kv">${a.trades.slice(0,8).map((t) => `<div><b>${esc(t.symbol)} ${when(t.exitTime)}</b><span class="${cls(t.netPnl)}">${signed(t.netPnl)}</span></div>`).join("")}</div>` : ""}</td></tr>` : ""}`; }).join("")}</tbody></table></div>` : ""}`;
     v.querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => { openRow = openRow === tr.dataset.id ? null : tr.dataset.id; renderView(); });
   } else if (tab === "missed") {
     const rows = filtered("missed").sort((a,b) => b.time - a.time);

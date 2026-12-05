@@ -133,6 +133,8 @@ export interface AccountState {
   seq: number;
   /** Today's "sticky note": the symbols the fast stock account is allowed to trade. */
   watchlist: { day: string; symbols: string[]; scores?: Record<string, number> };
+  /** Beat-the-market score: the price of the benchmark (BTC-USD or SPY) when this account started, and now. */
+  bench?: { symbol: string; startPrice: number; startAt: number; lastPrice: number; lastAt: number };
 }
 
 export interface ParamChange {
@@ -175,7 +177,16 @@ export interface BotState {
   schema: 1;
   live: Record<string, AccountState>;
   backtest: Record<string, AccountState> | null;
-  backtestMeta: { ranAt: number; from: number; to: number; note: string } | null;
+  backtestMeta: { ranAt: number; from: number; to: number; note: string; bench?: Record<string, number | null> } | null;
+  /** Fresh-weeks retest: each account replayed with today's settings on the 30 days BEFORE the days those settings were tuned on. */
+  holdout?: Record<string, AccountState> | null;
+  holdoutMeta?: { ranAt: number; windows: Record<string, { from: number; to: number }>; bench: Record<string, number | null>; note: string } | null;
+  /** The lab strategies replayed on the 30 days before the ranking window (unseen by the ranking). */
+  labHoldout?: Record<string, AccountState> | null;
+  /** High-selectivity test accounts (paper): the fast accounts' rules, trading only when every signal agrees. */
+  shadow?: Record<string, AccountState>;
+  shadowBacktest?: Record<string, AccountState> | null;
+  shadowHoldout?: Record<string, AccountState> | null;
   params: Record<string, Record<string, number>>;
   paramHistory: ParamChange[];
   health: Health;

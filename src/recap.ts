@@ -3,6 +3,7 @@ import type { AccountState, Trade } from "./types.ts";
 import { ACCOUNTS } from "./config.ts";
 import { dayKey, weekKey } from "./time.ts";
 import { round } from "./indicators.ts";
+import { vsMarket } from "./benchmark.ts";
 import { equity, netProfit } from "./engine.ts";
 import { metrics } from "./backtest.ts";
 import { gradeAccount, rankGrades } from "./grade.ts";
@@ -126,11 +127,13 @@ export function recapKeys(accounts: Record<string, AccountState>, period: Period
 }
 
 /** Stats since the start, per account, with each account's grade, rank and readiness. For the weekly email. */
-export function sinceStart(accounts: Record<string, AccountState>, backtest: Record<string, AccountState> | null, now: number) {
+export function sinceStart(accounts: Record<string, AccountState>, backtest: Record<string, AccountState> | null, now: number, holdout: Record<string, AccountState> | null = null) {
   const list = rankGrades(
     ACCOUNTS.map((c) => accounts[c.id]).filter((a): a is AccountState => a != null).map((a) => {
       const m = metrics(a);
-      const g = gradeAccount(a, now, backtest?.[a.id] ?? null);
+      const cfg = ACCOUNTS.find((c) => c.id === a.id)!;
+      const vs = vsMarket(cfg, a);
+      const g = gradeAccount(a, now, backtest?.[a.id] ?? null, { holdout: holdout?.[a.id] ?? null, vs });
       const net = netProfit(a);
       return {
         accountId: a.id,
@@ -148,7 +151,9 @@ export function sinceStart(accounts: Record<string, AccountState>, backtest: Rec
         withdrawn: round(a.cashFlows.filter((c) => c.kind === "withdrawal").reduce((s, c) => s + c.amount, 0), 2),
         open: a.positions.length,
         grade: g,
-        summary: `${g.allTime.graded ? `Grade ${g.allTime.grade} (${g.allTime.label})` : "Not graded yet"}, ${m.trades} trades, ${m.winRate}% won, ${net >= 0 ? "+" : "-"}$${Math.abs(net).toFixed(2)} since start, readiness ${g.readiness.pct}%.`,
+        vsMarket: vs,
+        summary: `${g.allTime.graded ? `Grade ${g.allTime.grade} (${g.allTime.label})` : "Not graded yet"}, ${m.trades} trades, ${m.winRate}% won, ${net >= 0 ? "+" : "-"}$${Math.abs(net).toFixed(2)} since start` +
+          (vs.marketPct != null ? ` (${vs.name}: ${vs.marketPct >= 0 ? "+" : ""}${vs.marketPct}%)` : "") + `, readiness ${g.readiness.pct}%.`,
       };
     }),
   );

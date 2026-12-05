@@ -55,9 +55,21 @@ test("a strong, long record gets a top grade and meets readiness only with a bac
   assert.equal(noBt.readiness.meets, false, "no 30-day test yet");
   assert.equal(noBt.readiness.checks.find((c) => c.key === "backtest")!.pass, false);
   const bt = withTrades(40, 26, 1, 0.8, 30);
-  const g = gradeAccount(a, 21 * DAY, bt);
+  const noFresh = gradeAccount(a, 21 * DAY, bt);
+  assert.equal(noFresh.readiness.meets, false, "fresh weeks and the market check are still missing");
+  const fresh = withTrades(30, 18, 1, 0.8, 30);
+  const beats = { symbol: "BTC-USD", name: "holding Bitcoin", accountPct: 37.6, marketPct: 5, beats: true, since: 0 };
+  const g = gradeAccount(a, 21 * DAY, bt, { holdout: fresh, vs: beats });
   assert.equal(g.readiness.meets, true, g.readiness.summary);
   assert.equal(g.readiness.pct, 100);
+  // Same record, but holding Bitcoin did better: not ready.
+  const lags = gradeAccount(a, 21 * DAY, bt, { holdout: fresh, vs: { ...beats, marketPct: 50, beats: false } });
+  assert.equal(lags.readiness.meets, false);
+  assert.equal(lags.readiness.checks.find((c) => c.key === "beatsMarket")!.pass, false);
+  // A lucky streak: great live record, but it loses on the fresh weeks.
+  const unlucky = gradeAccount(a, 21 * DAY, bt, { holdout: withTrades(30, 8, 1, 0.8, 30), vs: beats });
+  assert.equal(unlucky.readiness.checks.find((c) => c.key === "freshWeeks")!.pass, false);
+  assert.equal(unlucky.readiness.meets, false);
 });
 
 test("a losing record grades low and is not ready; ranking puts the better account first", () => {

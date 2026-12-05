@@ -45,10 +45,13 @@ test("paper long trade: cash, fees and P&L add up", () => {
   const pos = openPosition(a, { cfg: c, symbol: "BTC-USD", side: "long", qty: 0.5, price: 100, style: "limit", time: 1, stop: 95, target: 110, reason: "test", readings: {} });
   assert.ok(pos);
   const t = closePosition(c, a, pos, 110, "limit", 2, "target", {}, 1);
-  assert.equal(t.grossPnl, 5);
+  // Realistic fills: both sides pay half the spread, so the gain is a little under the raw $5.
+  const sp = c.fees.spreadPct;
+  assert.ok(Math.abs(t.grossPnl - 0.5 * (110 * (1 - sp) - 100 * (1 + sp))) < 1e-3, String(t.grossPnl));
+  assert.ok(t.grossPnl < 5);
   assert.ok(t.fees > 0, "fees are charged");
   assert.ok(Math.abs(t.netPnl - (t.grossPnl - t.fees)) < 1e-3, "fees come off the profit");
-  assert.ok(Math.abs(equity(a) - (100 + t.netPnl)) < 1e-6);
+  assert.ok(Math.abs(equity(a) - (100 + t.netPnl)) < 1e-3, "trade P&L is rounded to 4 decimals");
 });
 
 test("no leverage: a trade bigger than the account is refused", () => {

@@ -8,6 +8,7 @@ import { closePosition, equity, buyingPower, markPrice, openPosition, priceKey, 
 import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_OPEN, MIN } from "./time.ts";
 import { round } from "./indicators.ts";
 import { stepEnsemble } from "./lab.ts";
+import { CHOP_MIN_ER, SELECTIVE_MIN_ER, drawdownScale, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
 import { daysTo, modeledQuote, pickFromChain, pickModeled, realizedVol, type PickRules } from "./options.ts";
 
 export interface StepContext {
@@ -57,11 +58,13 @@ function noteMissed(a: AccountState, m: MissedSignal): void {
 }
 
 /** Size by risk: lose `riskPct` of equity if the stop is hit, capped by position size and buying power. */
-export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, stop: number, riskPct: number, maxPositionPct: number, t: number): number {
+export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, stop: number, riskPct: number, maxPositionPct: number, t: number, vol = 1): number {
   const eq = equity(a);
   const risk = Math.abs(entry - stop);
   if (!(risk > 0)) return 0;
-  let notional = (eq * riskPct * entry) / risk;
+  // Loss limits: smaller trades when the market is wild (vol) and after a drop from the account's high.
+  const scale = vol * drawdownScale(a).scale;
+  let notional = (eq * riskPct * scale * entry) / risk;
   notional = Math.min(notional, eq * maxPositionPct, buyingPower(a, t) * 0.97);
   if (notional < 1) return 0; // Robinhood's $1 minimum for fractional / crypto orders
   return Math.floor((notional / entry) * 1e6) / 1e6;
@@ -71,7 +74,9 @@ export function exitIfHit(cfg: AccountConfig, a: AccountState, pos: Position, s:
   const b = s.candles[i]!;
   const long = pos.side === "long";
   const stopHit = long ? b.l <= pos.stop : b.h >= pos.stop;
-  const tgtHit = pos.target != null && (long ? b.h >= pos.target : b.l <= pos.target);
+  // Realistic fills: a profit target only fills if price trades THROUGH it by the spread, not just touches it.
+  const through = pos.market === "option" ? 0 : cfg.fees.spreadPct ?? 0;
+  const tgtHit = pos.target != null && (long ? b.h >= pos.target * (1 + through) : b.l <= pos.target * (1 - through));
   const readings = snapshot(s, i);
   if (stopHit) {
     const gapped = long ? b.o < pos.stop : b.o > pos.stop;
@@ -161,6 +166,35 @@ function buildWatchlist(cfg: AccountConfig, a: AccountState, ctx: StepContext, t
   a.watchlist = { day: today, symbols, scores };
 }
 
+/**
+ * How many independent signals agree with a trade: market bias, 9/20 EMA trend, the 1-hour trend
+ * (price on the right side of a rising/falling 60-bar average), strong volume, a trending market,
+ * and RSI with room to run. Recorded on every trade so win rate can be compared by agreement level.
+ */
+export function confluence(s: Series, i: number, side: Side, bias: string, er: number, rv: number): { count: number; of: number; hourTrend: boolean } {
+  const long = side === "long";
+  const c = s.close[i]!;
+  let sum = 0, n = 0;
+  if (i >= 72) {
+    for (let k = i - 59; k <= i; k++) { sum += s.close[k]!; n++; }
+  }
+  const sma60 = n ? sum / n : Number.NaN;
+  let prevSum = 0;
+  if (i >= 72) for (let k = i - 71; k <= i - 12; k++) prevSum += s.close[k]!;
+  const prev60 = i >= 72 ? prevSum / 60 : Number.NaN;
+  const hourTrend = ok(sma60, prev60) && (long ? c > sma60 && sma60 > prev60 : c < sma60 && sma60 < prev60);
+  const e9 = s.ema9[i]!, e20 = s.ema20[i]!, rs = s.rsi14[i]!;
+  const checks = [
+    bias === side,
+    long ? e9 > e20 : e9 < e20,
+    hourTrend,
+    rv >= 1.5,
+    er >= SELECTIVE_MIN_ER,
+    long ? rs >= 50 && rs <= 70 : rs >= 30 && rs <= 50,
+  ];
+  return { count: checks.filter(Boolean).length, of: checks.length, hourTrend };
+}
+
 async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
   const isStock = cfg.market === "stock";
   const minute = et(t).minutes;
@@ -230,6 +264,18 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       if (long ? e9 <= e20 : e9 >= e20) fails.push("emaTrend");
       if (rv < p.minRelVol!) fails.push("relVolume");
       if (long ? rs < p.rsiLongMin! || rs > p.rsiLongMax! : rs < p.rsiShortMin! || rs > p.rsiShortMax!) fails.push("rsiBand");
+      // Market-mood filter: sit out choppy markets and big news events.
+      const er = efficiencyRatio(s, i);
+      if (Number.isFinite(er) && er < CHOP_MIN_ER) fails.push("choppy");
+      const news = newsEvent(t);
+      if (news) fails.push("newsEvent");
+      // High-selectivity test: only take trades where every signal agrees strongly.
+      const conf = confluence(s, i, side, mb.bias, er, rv);
+      if (p.selective) {
+        if (rv < (p.selRelVol ?? 1.5)) fails.push("selVolume");
+        if (!(er >= SELECTIVE_MIN_ER)) fails.push("selTrend");
+        if (!conf.hourTrend) fails.push("selHourTrend");
+      }
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
 
       const stop = long ? Math.min(v - p.stopAtr! * at, c * 0.998) : Math.max(v + p.stopAtr! * at, c * 1.002);
@@ -242,6 +288,9 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         biasDetail: mb.note,
         stop: round(stop, 6),
         target: round(target, 6),
+        efficiency: Number.isFinite(er) ? round(er, 3) : "n/a",
+        signalsAgree: `${conf.count} of ${conf.of}`,
+        ...(news ? { newsEvent: news } : {}),
         ...(isStock ? { watchlistScore: a.watchlist.scores?.[sym] ?? 0 } : {}),
       };
 
@@ -251,13 +300,15 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       }
       if (fails.length > 1) continue;
 
-      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t);
+      const vs = volScale(s, i);
+      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t, vs);
       if (qty <= 0) {
         noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
         continue;
       }
+      readings.sizeScale = round(vs * drawdownScale(a).scale, 3);
       const reason =
-        `${long ? "LONG" : "SHORT"} ${sym}: ${core}. Market bias ${mb.bias} (${mb.note}). ` +
+        `${long ? "LONG" : "SHORT"} ${sym}: ${core}${p.selective ? ` (high-selectivity: ${conf.count} of ${conf.of} signals agree)` : ""}. Market bias ${mb.bias} (${mb.note}). ` +
         `Price ${long ? "above" : "below"} prior close ${fmt(pc)}, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}, volume ${rv.toFixed(1)}x average. ` +
         `Stop ${fmt(stop)} (${p.stopAtr} ATR past VWAP), target ${fmt(target)} (${p.targetR}R).`;
       const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "limit", time: t, stop, target, reason, readings });
@@ -304,6 +355,7 @@ async function stepTrendDaily(cfg: AccountConfig, a: AccountState, p: P, ctx: St
       if (!long && !cfg.allowShort) fails.push("shortsDisabled");
       if (long ? c <= v : c >= v) fails.push("vwapSide");
       if (long ? s50 <= s200 : s50 >= s200) fails.push("trend50v200");
+      if (newsEvent(t, true)) fails.push("newsEvent");
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
       const stop = long ? c - p.stopAtr! * at : c + p.stopAtr! * at;
       const readings: Readings = { ...snapshot(s, i), vwap20d: round(v, 4), sma50: round(s50, 4), sma200: round(s200, 4), stop: round(stop, 4) };
@@ -313,7 +365,7 @@ async function stepTrendDaily(cfg: AccountConfig, a: AccountState, p: P, ctx: St
       }
       if (fails.length > 1) continue;
       const eq = equity(a);
-      const notional = Math.min(eq * p.positionPct!, buyingPower(a, t) * 0.97);
+      const notional = Math.min(eq * p.positionPct! * volScale(s, i) * drawdownScale(a).scale, buyingPower(a, t) * 0.97);
       if (notional < 1) {
         noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
         continue;
@@ -364,15 +416,18 @@ async function stepTrend6h(cfg: AccountConfig, a: AccountState, p: P, ctx: StepC
       if (!long && !cfg.allowShort) fails.push("shortsDisabled");
       if (long ? c <= v : c >= v) fails.push("vwapSide");
       if (long ? rs > 80 : rs < 20) fails.push("overextended");
+      const er = efficiencyRatio(s, i);
+      if (Number.isFinite(er) && er < CHOP_MIN_ER) fails.push("choppy");
+      if (newsEvent(t)) fails.push("newsEvent");
       if (blockedAll) fails.push(blockedAll.split(":")[0]!);
       const stop = long ? c - p.stopAtr! * at : c + p.stopAtr! * at;
-      const readings: Readings = { ...snapshot(s, i), rollingVwap: round(v, 4), channelHigh: round(up, 4), channelLow: round(lo, 4), stop: round(stop, 4) };
+      const readings: Readings = { ...snapshot(s, i), rollingVwap: round(v, 4), channelHigh: round(up, 4), channelLow: round(lo, 4), stop: round(stop, 4), efficiency: Number.isFinite(er) ? round(er, 3) : "n/a" };
       if (fails.length === 1) {
         noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
         continue;
       }
       if (fails.length > 1) continue;
-      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t);
+      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t, volScale(s, i));
       if (qty <= 0) {
         noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
         continue;
@@ -461,6 +516,7 @@ async function stepOptions(cfg: AccountConfig, a: AccountState, p: P, ctx: StepC
     const type = trend.dir === "bull" ? "call" : "put";
     const fails: string[] = [];
     if (type === "call" ? S <= v : S >= v) fails.push("intradayVwap");
+    if (newsEvent(t)) fails.push("newsEvent");
     if (blockedAll) fails.push(blockedAll.split(":")[0]!);
     const sigma = Math.max(0.15, realizedVol(trend.closes, 20) * 1.15);
     const base: Readings = { ...trend.readings, underlying: round(S, 4), sessionVwap: round(v, 4), sigmaUsed: round(sigma, 4) };

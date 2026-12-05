@@ -16,6 +16,8 @@ import { LAB, labContext, rankLab, replayLab, stepLab } from "./lab.ts";
 import type { LabMarket } from "./signals.ts";
 import { et, dayKey, inStockSession, DAY, MIN, REG_OPEN, REG_CLOSE, EXT_OPEN } from "./time.ts";
 import { round } from "./indicators.ts";
+import { SHADOWS, shadowCfg, shadowParams } from "./selective.ts";
+import { benchSymbolFor, updateBenchmarks, windowReturn } from "./benchmark.ts";
 
 export const MAX_CATCHUP_MS = 3 * DAY;
 export const BACKTEST_DAYS = 30;
@@ -80,7 +82,35 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
   resolveMissed(a, ctx, now, missedWindowBars(cfg));
   recordEquity(a, now);
   if (market) stepLabMarket(state, market, ctx, now);
+  await stepShadows(state, cfg, ctx, now);
   return ctx;
+}
+
+/** The high-selectivity test accounts read the same bars as the fast account they copy (no extra downloads). */
+async function stepShadows(state: BotState, cfg: AccountConfig, fastCtx: StepContext, now: number): Promise<void> {
+  for (const def of SHADOWS) {
+    if (def.baseId !== cfg.id) continue;
+    const a = state.shadow?.[def.id];
+    if (!a) continue;
+    const scfg = shadowCfg(def);
+    const params = shadowParams(state.params[cfg.id]!);
+    const ctx: StepContext = { series: fastCtx.series, live: true, ...(fastCtx.bias ? { bias: fastCtx.bias } : {}) };
+    let last = a.lastProcessed["_"] ?? now;
+    if (now - last > MAX_CATCHUP_MS) last = now - MAX_CATCHUP_MS;
+    try {
+      const times = stepTimes(ctx, last, now);
+      for (const t of times) await stepAt(scfg, a, params, ctx, t, version(state, cfg.id));
+      if (times.length) a.lastProcessed["_"] = times[times.length - 1]!;
+      for (const [sym, sr] of Object.entries(ctx.series)) {
+        const c = sr.close[sr.close.length - 1];
+        if (c != null && Number.isFinite(c)) markPrice(a, sym, c);
+      }
+      resolveMissed(a, ctx, now, missedWindowBars(scfg));
+      recordEquity(a, now);
+    } catch (e) {
+      recordError(state, def.id, e);
+    }
+  }
 }
 
 /** The lab accounts for one market read the same bars the fast account just fetched. */
@@ -181,12 +211,14 @@ export async function stepCryptoShift(state: BotState, cfg: AccountConfig, now: 
 }
 
 export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountConfig, ctx: StepContext) => void): Promise<void> {
+  const ctxs: StepContext[] = [];
   await Promise.all(
     ACCOUNTS.map(async (cfg) => {
       let fresh = false;
       if (cfg.market === "crypto" || stockFeedOpen(now, cfg)) {
         try {
           const ctx = await stepAccount(state, cfg, now);
+          ctxs.push(ctx);
           onCtx?.(cfg, ctx);
           fresh = Object.values(ctx.series).some((s) => (s.closeTimes[s.closeTimes.length - 1] ?? 0) >= now - 30 * MIN);
         } catch (e) {
@@ -204,6 +236,15 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
       }
     }),
   );
+  try {
+    const accounts = [
+      ...ACCOUNTS.map((cfg) => ({ cfg, a: state.live[cfg.id]! })),
+      ...SHADOWS.filter((d) => state.shadow?.[d.id]).map((d) => ({ cfg: shadowCfg(d), a: state.shadow![d.id]! })),
+    ];
+    await updateBenchmarks(state, accounts, ctxs, now);
+  } catch (e) {
+    recordError(state, "benchmark", e);
+  }
   const h = state.health;
   h.ticks++;
   h.lastTickAt = now;
@@ -224,23 +265,43 @@ export function dueJobs(state: BotState, now: number): { backtest: boolean; lear
   const today = dayKey(now);
   const afterClose = p.minutes >= 16 * 60 + 30;
   return {
-    backtest: !state.backtest || (afterClose && state.jobs.backtest !== today),
+    backtest: !state.backtest || !state.holdoutMeta || (afterClose && state.jobs.backtest !== today),
     learn: afterClose && p.weekday >= 1 && p.weekday <= 5 && state.jobs.learn !== today,
   };
 }
 
-/** Last 30 days of real bars, replayed with today's settings, plus the strategy lab and its ranking. Stored apart from the live run. */
+/** Fresh-weeks window: the 30 days just before the days today's settings were tuned on (Yahoo keeps 5-minute bars for 60 days only). */
+export function holdoutWindow(cfg: AccountConfig, now: number): { from: number; to: number } {
+  const to = now - learnDays(cfg) * DAY;
+  const yahoo5m = cfg.market !== "crypto" && (cfg.strategy === "vwap_intraday" || cfg.strategy === "vwap_options");
+  return { from: yahoo5m ? now - 57 * DAY : to - 30 * DAY, to };
+}
+
+/**
+ * Daily: the last 30 days of real bars replayed with today's settings (the backtest), the same settings
+ * replayed on fresh weeks they were never tuned on (the overfitting check), the lab on both, the
+ * high-selectivity test accounts on both, and buy-and-hold returns for the same windows.
+ */
 export async function runBacktest(state: BotState, now: number): Promise<void> {
   state.jobs.backtest = dayKey(now);
   const to = now;
   const from = to - BACKTEST_DAYS * DAY;
   const out: Record<string, AccountState> = {};
+  const hold: Record<string, AccountState> = {};
   const labOut: Record<string, AccountState> = {};
+  const labHold: Record<string, AccountState> = {};
+  const shadowOut: Record<string, AccountState> = {};
+  const shadowHold: Record<string, AccountState> = {};
+  const windows: Record<string, { from: number; to: number }> = {};
+  const raws: Record<string, RawData> = {};
+  const holdRaws: Record<string, RawData> = {};
   const notes: string[] = [];
+  let labHoldWin: { from: number; to: number } | null = null;
   await Promise.all(
     ACCOUNTS.map(async (cfg) => {
       try {
         const raw = await fetchRaw(cfg, from, to);
+        raws[cfg.id] = raw;
         if (Object.keys(raw.failures).length) notes.push(`${cfg.id}: missing ${Object.keys(raw.failures).join(", ")}`);
         out[cfg.id] = await replay(cfg, state.params[cfg.id]!, raw, from, to, version(state, cfg.id));
         const market = labMarketOf(cfg);
@@ -248,24 +309,80 @@ export async function runBacktest(state: BotState, now: number): Promise<void> {
           const ctx = labContext(market, raw, false);
           for (const lab of LAB) if (lab.market === market) labOut[lab.cfg.id] = replayLab(lab, ctx, from, to);
         }
+        for (const def of SHADOWS) if (def.baseId === cfg.id) shadowOut[def.id] = await replay(shadowCfg(def), shadowParams(state.params[cfg.id]!), raw, from, to, version(state, cfg.id));
       } catch (e) {
         notes.push(`${cfg.id}: ${e instanceof Error ? e.message : String(e)}`);
       }
+      try {
+        const w = holdoutWindow(cfg, to);
+        windows[cfg.id] = w;
+        const raw = await fetchRaw(cfg, w.from, w.to);
+        holdRaws[cfg.id] = raw;
+        hold[cfg.id] = await replay(cfg, state.params[cfg.id]!, raw, w.from, w.to, version(state, cfg.id));
+        const market = labMarketOf(cfg);
+        if (market) {
+          const ctx = labContext(market, raw, false);
+          for (const lab of LAB) if (lab.market === market) labHold[lab.cfg.id] = replayLab(lab, ctx, w.from, w.to);
+          labHoldWin = w;
+        }
+        for (const def of SHADOWS) {
+          if (def.baseId !== cfg.id) continue;
+          windows[def.id] = w;
+          shadowHold[def.id] = await replay(shadowCfg(def), shadowParams(state.params[cfg.id]!), raw, w.from, w.to, version(state, cfg.id));
+        }
+      } catch (e) {
+        notes.push(`${cfg.id} fresh weeks: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }),
   );
+  // Buy-and-hold over the same windows, from whichever download has the benchmark's bars.
+  const candlesFor = (pool: Record<string, RawData>, symbol: string, prefer: string) => {
+    const order = [prefer, ...Object.keys(pool).filter((k) => k !== prefer)];
+    for (const id of order) {
+      const r = pool[id];
+      const c = r?.primary[symbol] ?? r?.daily[symbol];
+      if (c?.length) return c;
+    }
+    return undefined;
+  };
+  const btBench: Record<string, number | null> = {};
+  const hoBench: Record<string, number | null> = {};
+  for (const cfg of ACCOUNTS) {
+    const sym = benchSymbolFor(cfg);
+    btBench[cfg.id] = windowReturn(candlesFor(raws, sym, cfg.id), from, to);
+    const w = windows[cfg.id];
+    hoBench[cfg.id] = w ? windowReturn(candlesFor(holdRaws, sym, cfg.id), w.from, w.to) : null;
+  }
+  for (const def of SHADOWS) {
+    btBench[def.id] = btBench[def.baseId] ?? null;
+    hoBench[def.id] = hoBench[def.baseId] ?? null;
+  }
   state.backtest = out;
   state.backtestMeta = {
     ranAt: Date.now(),
     from,
     to,
+    bench: btBench,
     note:
-      "BACKTEST: the last 30 days of real prices replayed through today's rules. Stock and crypto fills use real bars; option prices are MODELED " +
-      "(Black-Scholes from realized volatility plus a 5% spread) because free historical option quotes don't exist. " +
+      "BACKTEST: the last 30 days of real prices replayed through today's rules, with realistic fills (spread on every fill, slippage on stops and market exits). " +
+      "Stock and crypto fills use real bars; option prices are MODELED (Black-Scholes from realized volatility plus a 5% spread) because free historical option quotes don't exist. " +
       "The fast accounts' backtest uses only their own VWAP rules: adding the top-ranked lab strategies here would use a ranking built from these same days." +
       (notes.length ? ` Gaps: ${notes.join("; ")}.` : ""),
   };
+  state.holdout = hold;
+  state.holdoutMeta = {
+    ranAt: Date.now(),
+    windows,
+    bench: hoBench,
+    note:
+      "FRESH WEEKS: today's settings replayed on the 30 days just before the days they were tuned on, so a lucky streak in the tuning days can't earn a good grade. " +
+      "Stock 5-minute data only goes back 60 days, so the stock and options windows are about 27 days.",
+  };
+  state.shadowBacktest = shadowOut;
+  state.shadowHoldout = shadowHold;
   state.labBacktest = labOut;
-  state.labRanking = rankLab(labOut, from, to, Date.now());
+  state.labHoldout = labHold;
+  state.labRanking = rankLab(labOut, from, to, Date.now(), labHold, labHoldWin);
 }
 
 /** Walk-forward learning for every account; adopts at most one small change per account per day. */

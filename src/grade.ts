@@ -4,6 +4,7 @@
 import type { AccountState, Metrics } from "./types.ts";
 import { metrics } from "./backtest.ts";
 import { round } from "./indicators.ts";
+import type { VsMarket } from "./benchmark.ts";
 
 /** The grading scale, best first. A score is 0 to 100. */
 export const SCALE = [
@@ -23,7 +24,7 @@ export const MIN_GRADED_TRADES = 10;
 export const EARLY_TRADES = 30;
 
 /** What "meets readiness" requires. All must pass. */
-export const READINESS = { trades: 50, days: 14, profitFactor: 1.3, maxDrawdownPct: 15, backtestProfitFactor: 1.1 } as const;
+export const READINESS = { trades: 50, days: 14, profitFactor: 1.3, maxDrawdownPct: 15, backtestProfitFactor: 1.1, freshProfitFactor: 1.1, freshTrades: 5 } as const;
 
 const DAY = 86_400_000;
 const clamp = (n: number, lo = 0, hi = 100): number => Math.max(lo, Math.min(hi, n));
@@ -74,7 +75,7 @@ export interface Grade {
 }
 
 export interface ReadinessCheck {
-  key: "trades" | "days" | "edge" | "profitFactor" | "drawdown" | "profitable" | "backtest";
+  key: "trades" | "days" | "edge" | "profitFactor" | "drawdown" | "profitable" | "backtest" | "freshWeeks" | "beatsMarket";
   label: string;
   pass: boolean;
   progress: number; // 0..1
@@ -94,6 +95,10 @@ export interface AccountGrade {
   last7Days: Grade;
   trend: "up" | "down" | "flat" | null;
   readiness: Readiness;
+  /** Today's settings on fresh weeks they were never tuned on (null until the daily test has run). */
+  freshWeeks: Metrics | null;
+  /** Return since start against buying and holding Bitcoin or the S&P 500 over the same time. */
+  vsMarket: VsMarket | null;
   rank?: number;
   rankOf?: number;
 }
@@ -124,7 +129,12 @@ function gradeFrom(a: AccountState, m: Metrics, from: number, to: number): Grade
   return { graded: true, grade: l.grade, label: l.label, score, early: m.trades < EARLY_TRADES, parts, ...base };
 }
 
-function readinessOf(a: AccountState, g: Grade, now: number, backtest: AccountState | null): Readiness {
+export interface GradeExtras {
+  holdout?: AccountState | null;
+  vs?: VsMarket | null;
+}
+
+function readinessOf(a: AccountState, g: Grade, now: number, backtest: AccountState | null, fresh: Metrics | null, vs: VsMarket | null): Readiness {
   const startedAt = a.equityCurve[0]?.t ?? a.trades[0]?.entryTime ?? now;
   const days = Math.max(0, (now - startedAt) / DAY);
   const bt = backtest ? metrics(backtest) : null;
@@ -157,6 +167,22 @@ function readinessOf(a: AccountState, g: Grade, now: number, backtest: AccountSt
       have: bt ? (bt.trades >= MIN_GRADED_TRADES ? `${bt.profitFactor}` : `only ${bt.trades} test trades`) : "not run yet",
       need: `${READINESS.backtestProfitFactor}`,
     },
+    {
+      key: "freshWeeks",
+      label: `Holds up on fresh weeks it was never tuned on (profit factor at least ${READINESS.freshProfitFactor}, in profit)`,
+      pass: !!fresh && fresh.trades >= READINESS.freshTrades && fresh.profitFactor >= READINESS.freshProfitFactor && fresh.netPnl > 0,
+      progress: fresh && fresh.trades >= READINESS.freshTrades ? (fresh.netPnl > 0 ? fresh.profitFactor / READINESS.freshProfitFactor : Math.min(0.5, fresh.profitFactor / READINESS.freshProfitFactor)) : 0,
+      have: fresh ? (fresh.trades >= READINESS.freshTrades ? `PF ${fresh.profitFactor}, ${fresh.netPnl >= 0 ? "+" : "-"}$${Math.abs(fresh.netPnl).toFixed(2)}` : `only ${fresh.trades} trades`) : "not run yet",
+      need: `PF ${READINESS.freshProfitFactor}, above $0`,
+    },
+    {
+      key: "beatsMarket",
+      label: vs ? `Beats ${vs.name} over the same time` : "Beats simply holding the market",
+      pass: !!vs && vs.beats === true,
+      progress: vs && vs.marketPct != null ? (vs.beats ? 1 : vs.accountPct > 0 && vs.marketPct > 0 ? vs.accountPct / vs.marketPct : 0) : 0,
+      have: vs ? `${vs.accountPct >= 0 ? "+" : ""}${vs.accountPct}%` : "no price yet",
+      need: vs && vs.marketPct != null ? `above ${vs.marketPct >= 0 ? "+" : ""}${vs.marketPct}%` : "waiting for the market price",
+    },
   ].map((c) => ({ ...c, progress: round(clamp(c.progress, 0, 1), 3) })) as ReadinessCheck[];
   const pct = round((checks.reduce((s, c) => s + c.progress, 0) / checks.length) * 100, 0);
   const meets = checks.every((c) => c.pass);
@@ -168,14 +194,16 @@ function readinessOf(a: AccountState, g: Grade, now: number, backtest: AccountSt
 }
 
 /** Grades one account from its own ledger. `backtest` is the same account's 30-day test, when it has run. */
-export function gradeAccount(a: AccountState, now: number, backtest: AccountState | null = null): AccountGrade {
+export function gradeAccount(a: AccountState, now: number, backtest: AccountState | null = null, extras: GradeExtras = {}): AccountGrade {
   const allTime = gradeFrom(a, metrics(a), 0, Number.MAX_SAFE_INTEGER);
   const from7 = now - 7 * DAY;
   const last7Days = gradeFrom(a, metrics(a, from7, now), from7, now);
   const trend = allTime.graded && last7Days.graded && allTime.score != null && last7Days.score != null
     ? (last7Days.score - allTime.score > 3 ? "up" : allTime.score - last7Days.score > 3 ? "down" : "flat")
     : null;
-  return { allTime, last7Days, trend, readiness: readinessOf(a, allTime, now, backtest) };
+  const freshWeeks = extras.holdout ? metrics(extras.holdout) : null;
+  const vs = extras.vs ?? null;
+  return { allTime, last7Days, trend, readiness: readinessOf(a, allTime, now, backtest, freshWeeks, vs), freshWeeks, vsMarket: vs };
 }
 
 /** Ranks graded accounts by score (best first); ungraded ones go last, by readiness. Mutates and returns the list. */

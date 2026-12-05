@@ -5,6 +5,7 @@ import type { Storage } from "./storage.ts";
 import { DEFAULT_PARAMS, ACCOUNTS } from "./config.ts";
 import { newAccount } from "./engine.ts";
 import { LAB } from "./lab.ts";
+import { SHADOWS, shadowCfg } from "./selective.ts";
 
 export const STATE_KEY = "state";
 
@@ -43,6 +44,14 @@ export function normalize(parsed: BotState, now: number): BotState {
       const a = newAccount(cfg, "live", now);
       a.lastProcessed["_"] = now; // the live run starts now; history belongs to the backtest
       parsed.live[cfg.id] = a;
+    }
+  }
+  parsed.shadow ??= {};
+  for (const def of SHADOWS) {
+    if (!parsed.shadow[def.id]) {
+      const a = newAccount(shadowCfg(def), "live", now);
+      a.lastProcessed["_"] = now;
+      parsed.shadow[def.id] = a;
     }
   }
   for (const lab of LAB) {
