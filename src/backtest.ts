@@ -30,7 +30,7 @@ export function missedWindowBars(cfg: AccountConfig): number {
   const bar = barMsFor(cfg);
   if (bar >= 86_400_000) return 10; // daily: two weeks
   if (bar >= 21_600_000) return 20; // 6-hour: five days
-  return 72; // 5-minute: six hours
+  return Math.round((6 * 3_600_000) / bar); // quick bars: six hours
 }
 
 /** Scores one run. Score rewards profit and punishes drawdown, so a lucky single trade can't win. */

@@ -4,7 +4,7 @@
 //     open positions and trigger stops and targets the moment they are touched.
 //   - Once a day after the US close: back up the ledger, refresh the 30-day backtest, run learning.
 // PAPER ONLY: nothing here can reach a broker or exchange account. All data is public and read-only.
-import { ACCOUNTS, type AccountConfig } from "./config.ts";
+import { BAR_MINUTES, ACCOUNTS, type AccountConfig } from "./config.ts";
 import type { BotState, Readings } from "./types.ts";
 import type { Storage } from "./storage.ts";
 import { loadState, saveState, dailyBackup } from "./store.ts";
@@ -18,7 +18,7 @@ import { indexAt } from "./series.ts";
 import { round } from "./indicators.ts";
 
 const STOCK_POLL_MS = 15_000;
-const BAR_MS = 5 * MIN;
+const BAR_MS = BAR_MINUTES * MIN; // one check just after every bar closes: every minute with BAR_MINUTES=1
 const BAR_GRACE_MS = 20_000; // wait 20s after a bar closes so the data source has finished it
 
 export class Bot {
@@ -48,7 +48,7 @@ export class Bot {
       h.lastRestartAt = now;
     }
     await saveState(this.storage, this.state);
-    // One check just after every 5-minute bar closes (covers 5-minute, 6-hour and daily bars).
+    // One check just after every quick bar closes (every 5 minutes, or every minute with BAR_MINUTES=1).
     const scheduleNext = () => {
       const t = Date.now();
       const wait = Math.floor(t / BAR_MS) * BAR_MS + BAR_MS + BAR_GRACE_MS - t;
@@ -152,7 +152,7 @@ export class Bot {
           closePosition(pcfg, a, pos, pos.target, "limit", now, `Profit target ${round(pos.target, 6)} reached live (${source})`, readings, v);
           continue;
         }
-        if (pcfg.strategy === "vwap_intraday" && !pos.breakevenArmed && pos.initialRisk > 0) {
+        if ((pcfg.strategy === "vwap_intraday" || pcfg.strategy === "momentum_intraday") && !pos.breakevenArmed && pos.initialRisk > 0) {
           const fav = long ? price - pos.entryPrice : pos.entryPrice - price;
           if (fav >= pos.initialRisk) {
             pos.breakevenArmed = true;

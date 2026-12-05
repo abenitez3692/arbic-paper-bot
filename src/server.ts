@@ -3,10 +3,12 @@
 //   PORT       default 8080
 //   DATA_DIR   where the ledger is saved, default ./data
 //   RECAP_KEY  lets a scheduled job read recaps without logging in (sent in the X-Recap-Key header)
+//   BAR_MINUTES  1 runs the quick accounts on 1-minute bars with a check every minute; default 5
 // The dashboard password is chosen on the first visit and stored only as a salted hash.
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { Bot } from "./bot.ts";
+import { BAR_MINUTES } from "./config.ts";
 import { FileStorage } from "./storage.ts";
 import { handle, type Backend } from "./web.ts";
 
@@ -17,7 +19,7 @@ const bot = new Bot(storage);
 
 const backend: Backend = {
   host: "computer",
-  checkEveryMinutes: 5,
+  checkEveryMinutes: BAR_MINUTES,
   storage,
   basePath: process.env.DASHBOARD_PATH ?? "",
   getState: async () => bot.state,

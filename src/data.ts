@@ -68,7 +68,7 @@ interface YahooChart {
 }
 
 /** interval: "5m" (up to 60 days back) or "1d". */
-export async function yahooCandles(symbol: string, interval: "5m" | "1d", range: string, extendedHours = false): Promise<Candle[]> {
+export async function yahooCandles(symbol: string, interval: "1m" | "5m" | "1d", range: string, extendedHours = false): Promise<Candle[]> {
   const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=${extendedHours}`;
   let raw: YahooChart | null = null;
   let lastErr: unknown = null;

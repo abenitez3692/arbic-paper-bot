@@ -4,7 +4,7 @@
 // Each check replays every closed bar since the last one, so a check every 15 minutes makes the
 // same bar-by-bar decisions as one every 5 minutes; it just records them a little later.
 // PAPER ONLY: nothing here can reach a broker or exchange account. All data is public and read-only.
-import { ACCOUNTS, type AccountConfig } from "./config.ts";
+import { ACCOUNTS, BAR_MINUTES, type AccountConfig } from "./config.ts";
 import type { AccountState, BotState } from "./types.ts";
 import type { Storage } from "./storage.ts";
 import { closePosition, markPrice, recordEquity, withdraw } from "./engine.ts";
@@ -66,7 +66,7 @@ export async function stepAccount(state: BotState, cfg: AccountConfig, now: numb
 
   const params = state.params[cfg.id]!;
   const ctx = buildContext(cfg, raw, params, true);
-  const market = labMarketOf(cfg);
+  const market = BAR_MINUTES === 5 ? labMarketOf(cfg) : null; // lab strategies are tuned on 5-minute bars
   if (market) {
     const top = state.labRanking?.top[market] ?? [];
     if (top.length) ctx.ensemble = top;
@@ -144,9 +144,10 @@ function stepLabMarket(state: BotState, market: LabMarket, fastCtx: StepContext,
 // Crypto Fast rules, then switches back 10 minutes before its market reopens, closing any crypto
 // trade so it goes back with nothing left in crypto.
 // - Options: closed 4:00 PM to 9:30 AM New York and weekends (options keep regular hours).
-// - Stocks Fast and Stocks Swing: stocks trade 23/5 from Dec 6, 2026, so these switch only for the
-//   weekend (Friday 8 PM to Sunday 9 PM) and the 8 to 9 PM pause Monday to Thursday. If the free
-//   feed has no overnight stock prices, Stocks Fast trades crypto overnight instead of sitting idle.
+// - Stocks Fast: stocks trade 23/5 from Dec 6, 2026, so it switches only for the weekend (Friday 8 PM
+//   to Sunday 9 PM) and the 8 to 9 PM pause Monday to Thursday. If the free feed has no overnight stock
+//   prices, it trades crypto overnight instead of sitting idle.
+// - Stocks Momentum: trades regular hours only (9:30 AM to 4:00 PM), so it follows the options schedule.
 
 export const SHIFT_KEY = "_crypto";
 const SWITCH_BACK_MINUTES = 10;
@@ -154,7 +155,7 @@ const SWITCH_BACK_MINUTES = 10;
 /** True when a stock or options account should be trading crypto at time t. Without an account, the options schedule. */
 export function cryptoShiftWindow(t: number, cfg?: AccountConfig, noOvernightData = false): boolean {
   const p = et(t);
-  if (cfg && cfg.market === "stock") {
+  if (cfg && cfg.market === "stock" && tradesOvernight(cfg)) {
     if (!inStockSession(t) && !inStockSession(t + SWITCH_BACK_MINUTES * MIN)) return true;
     return noOvernightData && tradesOvernight(cfg) && inStockSession(t) && (p.minutes >= EXT_OPEN || p.minutes < 4 * 60);
   }
@@ -265,7 +266,8 @@ export function dueJobs(state: BotState, now: number): { backtest: boolean; lear
   const today = dayKey(now);
   const afterClose = p.minutes >= 16 * 60 + 30;
   return {
-    backtest: !state.backtest || !state.holdoutMeta || (afterClose && state.jobs.backtest !== today),
+    // Also runs right away when an account has no test yet (a new or renamed account).
+    backtest: !state.backtest || !state.holdoutMeta || ACCOUNTS.some((c) => !state.backtest?.[c.id]) || (afterClose && state.jobs.backtest !== today),
     learn: afterClose && p.weekday >= 1 && p.weekday <= 5 && state.jobs.learn !== today,
   };
 }
@@ -273,7 +275,7 @@ export function dueJobs(state: BotState, now: number): { backtest: boolean; lear
 /** Fresh-weeks window: the 30 days just before the days today's settings were tuned on (Yahoo keeps 5-minute bars for 60 days only). */
 export function holdoutWindow(cfg: AccountConfig, now: number): { from: number; to: number } {
   const to = now - learnDays(cfg) * DAY;
-  const yahoo5m = cfg.market !== "crypto" && (cfg.strategy === "vwap_intraday" || cfg.strategy === "vwap_options");
+  const yahoo5m = cfg.market !== "crypto" && (cfg.strategy === "vwap_intraday" || cfg.strategy === "momentum_intraday" || cfg.strategy === "vwap_options");
   return { from: yahoo5m ? now - 57 * DAY : to - 30 * DAY, to };
 }
 

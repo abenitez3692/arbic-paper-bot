@@ -2,6 +2,7 @@
 // Raw candles are fetched once and kept, so the learning loop can replay the same
 // history many times with different settings without asking the data source again.
 import type { AccountConfig } from "./config.ts";
+import { BAR_MINUTES } from "./config.ts";
 import type { Candle } from "./types.ts";
 import type { StepContext } from "./strategies.ts";
 import { type OptionChain, cboeChain, coinbaseCandles, yahooCandles } from "./data.ts";
@@ -21,18 +22,26 @@ export interface RawData {
 }
 
 const FIVE_MIN = 5 * MIN;
+/** Bar length of the quick accounts: 5 minutes on Netlify, 1 minute on a computer with BAR_MINUTES=1. */
+const QUICK_BAR = BAR_MINUTES * MIN;
+const isQuick = (cfg: AccountConfig): boolean => cfg.strategy === "vwap_intraday" || cfg.strategy === "momentum_intraday";
 const SIX_HOURS = 6 * HOUR;
 
 /** Yahoo daily bars are stamped at the 9:30 ET open; the bar is only final at the 16:00 close. */
 const dailyStockClose = (t: number): number => t + 390 * MIN;
 
 export function biasSymbolFor(cfg: AccountConfig): string | null {
-  if (cfg.strategy !== "vwap_intraday") return null;
+  if (!isQuick(cfg)) return null;
   return cfg.market === "crypto" ? "BTC-USD" : "QQQ";
 }
 
 /** Smallest Yahoo range string that covers `days` days back. */
-function yahooRange(days: number, interval: "5m" | "1d"): string {
+function yahooRange(days: number, interval: "1m" | "5m" | "1d"): string {
+  if (interval === "1m") {
+    if (days <= 1) return "1d";
+    if (days <= 5) return "5d";
+    return "7d"; // Yahoo serves 1-minute bars for the last 7 days only
+  }
   if (interval === "5m") {
     if (days <= 1) return "1d";
     if (days <= 5) return "5d";
@@ -70,11 +79,15 @@ export async function fetchRaw(cfg: AccountConfig, from: number, to: number): Pr
   let daily: Record<string, Candle[]> = {};
 
   switch (cfg.strategy) {
-    case "vwap_intraday": {
+    case "vwap_intraday":
+    case "momentum_intraday": {
       // 3 extra days: yesterday's close, the 20-bar relative-volume baseline and the opening-range history.
       const start = from - 3 * DAY;
-      if (cfg.market === "crypto") primary = await each(symbols, (s) => coinbaseCandles(s, 300, start, to), failures);
-      else primary = await each(symbols, (s) => yahooCandles(s, "5m", yahooRange(nowDays + 4, "5m"), true), failures); // pre-market, after-hours and overnight bars where the free feed has them
+      const iv = BAR_MINUTES === 1 ? "1m" : "5m";
+      // Stocks Fast trades the 23/5 hours, so it takes pre-market, after-hours and overnight bars; Stocks Momentum trades regular hours only.
+      const extended = cfg.strategy === "vwap_intraday";
+      if (cfg.market === "crypto") primary = await each(symbols, (s) => coinbaseCandles(s, BAR_MINUTES * 60, start, to), failures);
+      else primary = await each(symbols, (s) => yahooCandles(s, iv, yahooRange(nowDays + 4, iv), extended), failures);
       break;
     }
     case "vwap_trend_6h": {
@@ -107,7 +120,15 @@ export function buildContext(cfg: AccountConfig, raw: RawData, params: Record<st
     let s: Series;
     switch (cfg.strategy) {
       case "vwap_intraday":
-        s = buildSeries(sym, candles, { barMs: FIVE_MIN, sessionKey: cfg.market === "crypto" ? cryptoSessionKey : stockSessionKey });
+        s = buildSeries(sym, candles, { barMs: QUICK_BAR, sessionKey: cfg.market === "crypto" ? cryptoSessionKey : stockSessionKey });
+        break;
+      case "momentum_intraday":
+        s = buildSeries(sym, candles, {
+          barMs: QUICK_BAR,
+          sessionKey: cfg.market === "crypto" ? cryptoSessionKey : stockSessionKey,
+          // Breakout window is set in 5-minute bars; on 1-minute bars it covers the same clock time.
+          channel: Math.round((params.breakoutBars ?? 12) * (5 / BAR_MINUTES)),
+        });
         break;
       case "vwap_trend_6h":
         s = buildSeries(sym, candles, {
@@ -160,5 +181,6 @@ function chainCache(): (symbol: string) => Promise<OptionChain | null> {
 export function barMsFor(cfg: AccountConfig): number {
   if (cfg.strategy === "vwap_trend_6h") return SIX_HOURS;
   if (cfg.strategy === "vwap_trend_daily") return DAY;
+  if (isQuick(cfg)) return QUICK_BAR;
   return FIVE_MIN;
 }

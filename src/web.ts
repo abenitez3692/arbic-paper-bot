@@ -231,6 +231,24 @@ function selectiveView(state: BotState, now: number) {
   });
 }
 
+/** Quick accounts (minutes to hours) against the Control (longer holds), on profit after fees: live paper run and 30-day test. */
+export function quickVsControl(state: BotState) {
+  const side = (src: Record<string, AccountState> | null | undefined) => {
+    const rows = ACCOUNTS.map((c) => {
+      const a = src?.[c.id];
+      if (!a) return null;
+      const m = metrics(a);
+      return { id: c.id, name: c.name, role: c.role, trades: m.trades, winRate: m.winRate, netPnl: Math.round(m.netPnl * 100) / 100, returnPct: a.startingBalance ? Math.round((m.netPnl / a.startingBalance) * 10000) / 100 : 0 };
+    }).filter((r): r is NonNullable<typeof r> => r != null);
+    const quick = rows.filter((r) => r.role === "quick");
+    const control = rows.find((r) => r.role === "control") ?? null;
+    const quickAvg = quick.length ? Math.round((quick.reduce((s, r) => s + r.netPnl, 0) / quick.length) * 100) / 100 : null;
+    const leader = control && quickAvg != null && (quick.some((r) => r.trades > 0) || control.trades > 0) ? (control.netPnl > quickAvg ? "control" : control.netPnl < quickAvg ? "quick" : "tied") : null;
+    return { quick, control, quickAvgNetPnl: quickAvg, leader };
+  };
+  return { live: side(state.live), backtest: side(state.backtest) };
+}
+
 const STRATEGY_INFO = SIGNALS.map((s) => ({ id: s.id, name: s.name, summary: s.summary, source: s.source, license: s.license, use: s.use, markets: s.markets }));
 
 // ------------------------------------------------------------- routes
@@ -329,6 +347,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       backtestMeta: state.backtestMeta,
       holdoutMeta: state.holdoutMeta ?? null,
       selective: mode === "live" ? selectiveView(state, now) : [],
+      quickVsControl: quickVsControl(state),
       params: state.params,
       paramHistory: [...state.paramHistory].reverse(),
       requestLog: state.requestLog,

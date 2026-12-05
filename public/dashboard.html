@@ -220,10 +220,10 @@ const when = (t) => t ? new Date(t).toLocaleString([], {month:"short",day:"numer
 const px = (n) => n == null ? "—" : Math.abs(n) >= 100 ? n.toFixed(2) : Math.abs(n) >= 1 ? n.toFixed(3) : Number(n).toPrecision(4);
 const hold = (m) => m < 60 ? m + "m" : m < 1440 ? (m/60).toFixed(1) + "h" : (m/1440).toFixed(1) + "d";
 const ago = (t) => { if (!t) return "never"; const s = (Date.now()-t)/1000; return s < 90 ? Math.round(s)+"s ago" : s < 5400 ? Math.round(s/60)+" min ago" : Math.round(s/3600)+" h ago"; };
-const PLAIN = {"crypto-fast":"Crypto, quick in-and-out trades","crypto-trend":"Crypto, rides bigger moves","stocks-fast":"Stocks, quick trades during the day","stocks-swing":"Stocks, holds for days","options":"Options, one call or put at a time"};
+const PLAIN = {"crypto-fast":"Crypto, quick in-and-out trades","crypto-momentum":"Crypto, quick volume-spike breakouts","stocks-fast":"Stocks, quick trades during the day","stocks-momentum":"Stocks, today's top movers, out the same day","options":"Control: options held days to weeks"};
 const nTrades = (k) => k + (k === 1 ? " trade" : " trades");
 const PLAIN_MKT = {stock:"Stocks",option:"Options",crypto:"Crypto"};
-const TYPE = {"crypto-fast":"Crypto · quick trades (VWAP)","crypto-trend":"Crypto · 6-hour trend","stocks-fast":"Stocks · quick trades (VWAP)","stocks-swing":"Stocks · daily swing","options":"Options · 1 call or put"};
+const TYPE = {"crypto-fast":"Crypto · quick trades (VWAP)","crypto-momentum":"Crypto · quick momentum","stocks-fast":"Stocks · quick trades (VWAP)","stocks-momentum":"Stocks · quick momentum","options":"CONTROL · options, longer holds"};
 const shortName = (id) => nameOf(id).split(" (")[0];
 const posNow = (p) => p.lastPrice ?? p.entryPrice;
 const posMult = (p) => p.market === "option" ? 100 : 1;
@@ -393,11 +393,25 @@ function selectiveHtml() {
     </tbody></table></div>
     ${x.byAgreement.length ? `<div class="kv" style="margin-top:6px">${x.byAgreement.map((g) => `<div><b>${esc(g.agree)} signals agree</b><span>${g.trades} trades, ${g.winRate}% won (${g.provenWinRate}% proven), <span class="${cls(g.netPnl)}">${signed(g.netPnl)}</span></span></div>`).join("")}</div>` : ""}`).join("")}`;
 }
+function controlHtml() {
+  const q = data.quickVsControl;
+  if (!q) return "";
+  const block = (x, label) => {
+    if (!x || !x.control) return "";
+    const lead = x.leader === "control" ? "Longer holds are ahead" : x.leader === "quick" ? "Quick trades are ahead" : x.leader === "tied" ? "Even so far" : "No trades yet";
+    const rows = [...x.quick, x.control].map((r) => `<tr><td>${esc(shortName(r.id))}${r.role === "control" ? ' <span class="tag">CONTROL</span>' : ""}</td><td class="num">${r.trades}</td><td class="num">${r.trades ? r.winRate + "%" : "—"}</td><td class="num ${cls(r.netPnl)}">${signed(r.netPnl)}</td><td class="num ${cls(r.returnPct)}">${pct(r.returnPct)}</td></tr>`).join("");
+    return `<p style="margin:8px 0 4px"><b>${label}: ${lead}.</b> <span class="muted">Quick accounts average <span class="${cls(x.quickAvgNetPnl ?? 0)}">${signed(x.quickAvgNetPnl ?? 0)}</span> each, the Control <span class="${cls(x.control.netPnl)}">${signed(x.control.netPnl)}</span>, after fees.</span></p>
+      <div class="tablewrap"><table class="sh"><thead><tr><th>Account</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Profit after fees</th><th class="num">Return</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  };
+  return `<h3 style="font-size:14px;margin:16px 0 6px">Quick trades vs the Control</h3>
+    <p class="muted">Four accounts trade quick movers and hold minutes to hours. The Options account is the Control: it keeps holding days to weeks. Longer holds stay only if the Control makes more money after fees.</p>
+    ${block(q.live, "Live paper run")}${block(q.backtest, "30-day test")}`;
+}
 function protectionsHtml() {
   return `<h3 style="font-size:14px;margin:16px 0 6px">Protections on every account</h3><ul class="checks">
     <li><span class="ic y">✓</span><span><b>Realistic fills:</b> every fill pays half the bid-ask spread (crypto 0.06%, stocks 0.02%), stops and market exits also slip (crypto 0.10%, stocks 0.05%), and a profit target only fills if price trades through it.</span><span></span></li>
-    <li><span class="ic y">✓</span><span><b>Loss limits:</b> each account stops for the day after a set loss (3% quick accounts, 4% swing and trend, one stopped-out option) or a losing streak. Trades shrink when the market is moving wildly (down to half size) and after a drop from the account's high (half size at -10%, quarter at -20%).</span><span></span></li>
-    <li><span class="ic y">✓</span><span><b>Market-mood filter:</b> no new trades when the market is choppy (going back and forth instead of trending), during the CPI inflation report (8:00 to 10:30 AM New York) or a Fed rate decision (1:00 to 4:30 PM New York). The stock swing account skips those whole days.</span><span></span></li>
+    <li><span class="ic y">✓</span><span><b>Loss limits:</b> each account stops for the day after a set loss (3% on the quick accounts, one stopped-out option on the Control) or a losing streak. Trades shrink when the market is moving wildly (down to half size) and after a drop from the account's high (half size at -10%, quarter at -20%).</span><span></span></li>
+    <li><span class="ic y">✓</span><span><b>Market-mood filter:</b> no new trades when the market is choppy (going back and forth instead of trending), during the CPI inflation report (8:00 to 10:30 AM New York) or a Fed rate decision (1:00 to 4:30 PM New York).</span><span></span></li>
     <li><span class="ic y">✓</span><span><b>Fresh-weeks retest:</b> every day, today's settings are replayed on the 30 days before the days they were tuned on. Readiness needs those fresh weeks to be profitable too, and a lab method that only won in its ranking window is dropped.</span><span></span></li>
     <li><span class="ic y">✓</span><span><b>Beat-the-market score:</b> each account is compared with simply holding Bitcoin (crypto) or the S&amp;P 500 (stocks and options) since it started. If it can't beat that, it isn't ready.</span><span></span></li>
   </ul>${data.holdoutMeta ? `<p class="muted" style="font-size:12px">${esc(data.holdoutMeta.note)} Last run ${when(data.holdoutMeta.ranAt)}.</p>` : `<p class="muted" style="font-size:12px">The fresh-weeks retest runs with the next daily test.</p>`}`;
@@ -675,6 +689,7 @@ function renderView() {
           <li><span class="ic y">•</span><span>It beats simply holding Bitcoin or the S&amp;P 500 over the same time</span><span></span></li>
         </ul><p class="muted" style="font-size:12px">Readiness is a paper record only. The bot never connects to a broker or places a real trade.</p></div>
       </div>
+      ${controlHtml()}
       ${selectiveHtml()}
       ${protectionsHtml()}
       ${(data.lab ?? []).length ? `<h3 style="font-size:14px;margin:16px 0 6px">Strategy lab ranking</h3><div class="tablewrap scroll"><table class="sh">${head}<tbody>${rankRows(data.lab, true)}</tbody></table></div>` : ""}`;

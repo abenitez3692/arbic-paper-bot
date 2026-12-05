@@ -2,7 +2,17 @@
 // Change the account split here: each entry is one simulated $100 account.
 import type { Market } from "./types.ts";
 
-export type StrategyKind = "vwap_intraday" | "vwap_trend_daily" | "vwap_trend_6h" | "vwap_options";
+export type StrategyKind = "vwap_intraday" | "momentum_intraday" | "vwap_trend_daily" | "vwap_trend_6h" | "vwap_options";
+
+/**
+ * Bar size for the quick accounts, in minutes. Netlify checks every 15 minutes, so it stays on 5-minute bars.
+ * On a computer, set BAR_MINUTES=1 to run the quick accounts on 1-minute bars with a check every minute.
+ * Hold times and breakout windows are set in clock time, so they mean the same thing at either bar size.
+ */
+export const BAR_MINUTES: 1 | 5 = (() => {
+  const raw = typeof process !== "undefined" ? process.env?.BAR_MINUTES : undefined;
+  return Number(raw) === 1 ? 1 : 5;
+})();
 
 export interface FeeModel {
   /** Fee as a fraction of notional on limit-style fills (entries at VWAP, profit targets). */
@@ -32,6 +42,8 @@ export interface AccountConfig {
   allowShort: boolean;
   /** Plain-English note on whether this account's trades could be copied on Robinhood with $100. */
   robinhoodNote: string;
+  /** "quick" accounts hold minutes to hours; the "control" keeps longer holds to test whether they earn more. */
+  role: "quick" | "control";
 }
 
 // Robinhood Crypto exchange-routing, tier 1 (under $10K 30-day volume): 0.50% maker, 0.95% taker.
@@ -86,17 +98,19 @@ export const ACCOUNTS: AccountConfig[] = [
     fees: ROBINHOOD_CRYPTO,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
+    role: "quick",
   },
   {
-    id: "crypto-trend",
-    name: "Crypto Trend (VWAP + breakout, 6-hour)",
+    id: "crypto-momentum",
+    name: "Crypto Momentum (volume-spike breakouts)",
     market: "crypto",
-    strategy: "vwap_trend_6h",
-    universe: ["BTC-USD", "ETH-USD", "SOL-USD"],
+    strategy: "momentum_intraday",
+    universe: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD"],
     startingBalance: 100,
     fees: ROBINHOOD_CRYPTO,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
+    role: "quick",
   },
   {
     id: "stocks-fast",
@@ -108,21 +122,24 @@ export const ACCOUNTS: AccountConfig[] = [
     fees: ROBINHOOD_STOCKS,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
+    role: "quick",
   },
   {
-    id: "stocks-swing",
-    name: "Stocks Swing (VWAP trend pullback, daily)",
+    id: "stocks-momentum",
+    name: "Stocks Momentum (top movers, opening-range breakouts)",
     market: "stock",
-    strategy: "vwap_trend_daily",
-    universe: ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META"],
+    strategy: "momentum_intraday",
+    // Fast movers: high-volume names that make big daily moves, so the top gainers and losers come from here.
+    universe: ["TSLA", "NVDA", "AMD", "PLTR", "SOFI", "COIN", "MSTR", "SMCI", "MARA", "HOOD", "RIVN", "NIO", "TQQQ", "SOXL", "META"],
     startingBalance: 100,
     fees: ROBINHOOD_STOCKS,
     allowShort: true,
     robinhoodNote: NO_SHORT_CARRY,
+    role: "quick",
   },
   {
     id: "options",
-    name: "Options (VWAP trend, buys calls or puts)",
+    name: "Options Control (longer holds: VWAP trend, buys calls or puts)",
     market: "option",
     strategy: "vwap_options",
     // Underlyings cheap enough that one contract fits a $100 account.
@@ -131,6 +148,9 @@ export const ACCOUNTS: AccountConfig[] = [
     fees: ROBINHOOD_OPTIONS,
     allowShort: false, // bearish view is expressed by BUYING puts, which Robinhood allows at Level 2
     robinhoodNote: "Buying calls and puts carries over to Robinhood with Level 2 options approval.",
+    // The Control: keeps holding for days to weeks so longer holds can prove (or fail to prove) they earn more.
+    // Options suit this best: their wide bid-ask spreads and 15-minute-delayed free quotes punish quick round trips.
+    role: "control",
   },
 ];
 
@@ -150,8 +170,25 @@ export const DEFAULT_PARAMS: Record<StrategyKind, Record<string, number>> = {
     maxOpen: 2,
     dailyLossPct: 0.03,
     maxConsecLosses: 3,
-    maxHoldBars: 72, // 6 hours on 5-minute bars; stocks also flatten before the 8:00 PM pause
+    maxHoldBars: 48, // 4 hours (counted in 5-minute steps at any bar size); stocks also flatten before the 8:00 PM pause
     watchlistSize: 4,
+  },
+  momentum_intraday: {
+    breakoutBars: 12, // breakout above the last hour's high (12 five-minute bars; scaled for 1-minute bars)
+    spikeRelVol: 2.0, // volume spike: bar volume at least 2x its 20-bar average
+    maxExtAtr: 3.0, // skip if price is already more than 3 ATR from VWAP (too stretched to chase)
+    rsiLongMax: 85,
+    rsiShortMin: 15,
+    stopAtr: 1.5,
+    targetR: 2.0,
+    riskPct: 0.01,
+    maxPositionPct: 0.5,
+    maxOpen: 2,
+    dailyLossPct: 0.03,
+    maxConsecLosses: 3,
+    maxHoldBars: 36, // 3 hours (counted in 5-minute steps)
+    moversSize: 4, // stocks: watch the top 4 movers (biggest % move since yesterday's close)
+    orbMinutes: 30, // stocks: opening range is the first 30 minutes after 9:30 AM
   },
   vwap_trend_daily: {
     vwapPeriod: 20,
@@ -205,6 +242,9 @@ export const BOUNDS: Record<string, [min: number, max: number, step: number]> = 
   channel: [10, 40, 2],
   exitChannel: [5, 20, 1],
   takeProfitPct: [0.2, 1.5, 0.1],
+  breakoutBars: [6, 36, 2],
+  spikeRelVol: [1.5, 4.0, 0.25],
+  maxExtAtr: [1.5, 5.0, 0.5],
   stopLossPct: [0.2, 0.6, 0.05],
 };
 

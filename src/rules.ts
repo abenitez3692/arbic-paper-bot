@@ -37,7 +37,7 @@ export const RULES: RuleSheet[] = [
       "Stop: {stopAtr} ATR beyond VWAP. Target: {targetR}x the risk.",
       "At +1x risk the stop moves to the entry price (breakeven).",
       "After breakeven, sell when momentum changes: price closes back across VWAP or the 9 EMA crosses the 20 EMA.",
-      "Time stop after {maxHoldBars} five-minute bars (6 hours).",
+      "Time stop: out after 4 hours.",
       "Stops and targets are checked on every live Coinbase price, not just every 5 minutes.",
     ],
     risk: ["Each trade risks {riskPct}% of the account if the stop is hit, and uses at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
@@ -50,17 +50,23 @@ export const RULES: RuleSheet[] = [
     ],
   },
   {
-    accountId: "crypto-trend",
-    title: "Crypto Trend: VWAP + breakout, 6-hour bars",
-    idea: "Catch the bigger crypto moves: buy breakouts above the last {channel} six-hour bars when price is above its {vwapPeriod}-bar VWAP, and short breakdowns below when it's under.",
+    accountId: "crypto-momentum",
+    title: "Crypto Momentum: volume-spike breakouts",
+    idea: "Jump on coins that suddenly pop: a breakout to a new 1-hour high (or low) on a volume spike, then get out within a few hours.",
     entries: [
-      "Long: close above the highest high of the last {channel} bars, above the rolling VWAP, RSI not overextended.",
-      "Short: close below the lowest low of the last {channel} bars, below the rolling VWAP.",
+      "Long: a 5-minute close above the highest high of the last {breakoutBars} bars (1 hour), on volume at least {spikeRelVol}x its 20-bar average.",
+      "Short: a close below the lowest low of the last {breakoutBars} bars, on the same volume spike.",
+      "Also needed: price on the right side of today's VWAP, 9 EMA above 20 EMA for longs (below for shorts), RSI not past {rsiLongMax} for longs or under {rsiShortMin} for shorts, price no more than {maxExtAtr} ATR from VWAP, and Bitcoin not trending against the trade.",
+      "Coins: BTC, ETH, SOL, XRP, DOGE, ADA, AVAX and LINK.",
     ],
-    exits: ["Stop: {stopAtr} ATR from entry, then trails the {exitChannel}-bar low (longs) or high (shorts).", "Stops are also checked on every live Coinbase price."],
+    exits: [
+      "Stop just past the breakout level or {stopAtr} ATR, whichever is closer, so a failed breakout gets out fast. Target: {targetR}x the risk.",
+      "At +1x risk the stop moves to the entry price. After that it sells as soon as price closes back across the 9 EMA.",
+      "Time stop: out after 3 hours, no matter what.",
+    ],
     risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
-    approximated: ["Shorts are paper only: Robinhood Crypto can't short."],
-    sources: ["Channel breakouts: Richard Donchian; the Turtle rules in Curtis Faith, 'Way of the Turtle', 2007.", "Rolling VWAP as trend filter: Brian Shannon, 2023."],
+    approximated: ["Shorts are paper only: Robinhood Crypto can't short. Long trades carry over."],
+    sources: ["Breakouts on volume: William O'Neil, 'How to Make Money in Stocks' (volume confirms a breakout).", "Fees: Robinhood Crypto tier 1, 0.50% maker / 0.95% taker. Quick trades pay these often, so the 30-day test shows whether the moves are big enough to cover them."],
   },
   {
     accountId: "stocks-fast",
@@ -71,7 +77,7 @@ export const RULES: RuleSheet[] = [
       "Same five checks as Crypto Fast, with QQQ as the market-bias gauge and yesterday's close as the key level.",
       "Trades the 23/5 stock hours (from Dec 6, 2026): Sunday 9:00 PM to Friday 8:00 PM ET, with a pause from 8:00 to 9:00 PM. VWAP resets at the start of each trading day (8:00 PM the evening before). No new trades from 7:30 to 9:15 PM. Fractional shares allowed.",
     ],
-    exits: ["Same stop, target, breakeven and momentum exits as Crypto Fast.", "Everything is closed by 7:55 PM, before the daily pause. A trade is also closed after 6 hours.", "Stops and targets are checked on live quotes every 15 seconds."],
+    exits: ["Same stop, target, breakeven and momentum exits as Crypto Fast.", "Everything is closed by 7:55 PM, before the daily pause. A trade is also closed after 4 hours.", "Stops and targets are checked on live quotes every 15 seconds."],
     risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "Sale cash settles the next business day (cash account rules).", DAILY_STOP, ...COMMON_RISK],
     approximated: [
       "Shawn picks names by catalysts (news, earnings day 2-3, short interest) and draws his own key levels. The bot can't read news, so it uses gap x volume to find stocks in play and yesterday's close as the key level.",
@@ -82,23 +88,29 @@ export const RULES: RuleSheet[] = [
     sources: ["tradertvshawn's public posts on X (sticky-note watchlist, VWAP, hold until momentum changes).", "Brian Shannon, 2023.", "Robinhood: $0 commissions; SEC fee waived on sales of $500 or less."],
   },
   {
-    accountId: "stocks-swing",
-    title: "Stocks Swing: VWAP trend pullback, daily",
-    idea: "Buy short dips in strong large caps and short pops in weak ones, holding a few days.",
+    accountId: "stocks-momentum",
+    title: "Stocks Momentum: top movers and opening-range breakouts",
+    idea: "Trade the day's biggest movers: buy the top gainers when they break out, short the top losers when they break down, and be out the same day.",
     entries: [
-      "Long: close above the 20-day VWAP, 50-day average above 200-day, and RSI(2) below {rsi2Long} (a sharp 1-2 day dip).",
-      "Short: close below the 20-day VWAP, 50-day below 200-day, RSI(2) above {rsi2Short}.",
-      "Each position uses {positionPct}% of the account. At most {maxOpen} open.",
+      "Every 5 minutes it ranks 15 fast movers (TSLA, NVDA, AMD, PLTR, SOFI, COIN, MSTR, SMCI, MARA, HOOD, RIVN, NIO, TQQQ, SOXL, META) by how far they've moved since yesterday's close, and watches the top {moversSize}.",
+      "Opening-range breakout: after the first {orbMinutes} minutes (9:30 to 10:00 AM), a close above that range's high (or below its low).",
+      "Or a breakout to a new 1-hour high (or low), {breakoutBars} five-minute bars.",
+      "Both need a volume spike of at least {spikeRelVol}x normal, price on the right side of VWAP, the 9 EMA on the right side of the 20 EMA, and the trade in the direction of the day's move (gainers long, losers short).",
+      "New trades from 9:45 AM to 3:30 PM New York time only.",
     ],
-    exits: ["Sell when price closes back across its 5-day average.", "Stop {stopAtr} ATR from entry, checked live every 15 seconds in market hours.", "Time stop after {maxHoldDays} trading days."],
-    risk: [DAILY_STOP, "Stocks Swing skips Fed decision days and inflation-report days entirely.", ...COMMON_RISK],
-    approximated: ["Shorts are paper only: Robinhood needs $2,000 in margin to short."],
-    sources: ["RSI(2) pullbacks: Larry Connors & Cesar Alvarez, 'Short Term Trading Strategies That Work', 2008.", "50/200-day trend filter: widely used long-term trend test."],
+    exits: [
+      "Stop just past the breakout level or {stopAtr} ATR, whichever is closer. Target: {targetR}x the risk.",
+      "At +1x risk the stop moves to the entry price, then it sells when price closes back across the 9 EMA.",
+      "Out after 3 hours, and always flat by 3:55 PM: never held overnight.",
+    ],
+    risk: ["Each trade risks {riskPct}% of the account, using at most {maxPositionPct}% of it.", "At most {maxOpen} trades open at once.", DAILY_STOP, ...COMMON_RISK],
+    approximated: ["Real traders pick movers from news and pre-market scanners. The bot can't read news, so it ranks a fixed list of fast movers by their move since yesterday's close.", "Shorts are paper only: Robinhood needs $2,000 in margin to short."],
+    sources: ["Opening-range breakout: Toby Crabel, 'Day Trading with Short Term Price Patterns and Opening Range Breakout', 1990.", "Robinhood: $0 commissions; SEC fee waived on sales of $500 or less."],
   },
   {
     accountId: "options",
-    title: "Options: VWAP trend, one contract",
-    idea: "Buy one call when a cheap stock is trending up on the daily chart and above today's VWAP; buy one put when it's trending down and below.",
+    title: "Options (Control): VWAP trend, one contract, longer holds",
+    idea: "The Control account: it keeps holding for days to weeks while the other four trade quick moves, so you can see on profit after fees whether longer holds earn more. Buy one call when a cheap stock is trending up on the daily chart and above today's VWAP; buy one put when it's trending down and below.",
     entries: [
       "Daily trend: close above the 20-day VWAP with 9 EMA over 20 EMA (calls), or the reverse (puts).",
       "Confirmation: price on the same side of today's VWAP. Checked every 30 minutes, 10:00 AM to 3:30 PM ET.",
@@ -120,9 +132,12 @@ const CRYPTO_SHIFT_OPTIONS =
   "While the options market is closed (4:00 PM to 9:20 AM New York, and all weekend), this account trades crypto with the Crypto Fast rules and fees. Any crypto trade still open is closed at 9:20 AM so the account starts the day back in its own market. Market holidays are not counted as closed yet.";
 const CRYPTO_SHIFT_STOCKS =
   "Stocks trade almost around the clock from Dec 6, 2026, so this account trades crypto only while stocks are closed: Friday 8:00 PM to Sunday 9:00 PM, and the 8:00 to 9:00 PM pause Monday to Thursday, with the Crypto Fast rules and fees. Any crypto trade still open is closed 10 minutes before stocks reopen. Market holidays are not counted as closed yet.";
+const CRYPTO_SHIFT_REGULAR =
+  "Outside regular stock hours (4:00 PM to 9:20 AM New York, and all weekend), this account trades crypto with the Crypto Fast rules and fees. Any crypto trade still open is closed at 9:20 AM. Market holidays are not counted as closed yet.";
 for (const r of RULES) {
   if (r.accountId === "options") r.entries.push(CRYPTO_SHIFT_OPTIONS);
-  if (r.accountId === "stocks-fast" || r.accountId === "stocks-swing") r.entries.push(CRYPTO_SHIFT_STOCKS);
+  if (r.accountId === "stocks-fast") r.entries.push(CRYPTO_SHIFT_STOCKS);
+  if (r.accountId === "stocks-momentum") r.entries.push(CRYPTO_SHIFT_REGULAR);
 }
 
 

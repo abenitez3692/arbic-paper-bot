@@ -174,6 +174,8 @@ export interface Health {
 }
 
 export interface BotState {
+  /** Accounts that were replaced (kept for the record, no longer traded). */
+  retired?: Record<string, AccountState>;
   schema: 1;
   live: Record<string, AccountState>;
   backtest: Record<string, AccountState> | null;

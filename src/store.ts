@@ -9,6 +9,9 @@ import { SHADOWS, shadowCfg } from "./selective.ts";
 
 export const STATE_KEY = "state";
 
+/** Crypto Trend (6-hour) and Stocks Swing (daily) held for days; replaced by Crypto Momentum and Stocks Momentum. */
+export const RETIRED_IDS = ["crypto-trend", "stocks-swing"];
+
 export function emptyState(now: number): BotState {
   const params: Record<string, Record<string, number>> = {};
   for (const a of ACCOUNTS) params[a.id] = { ...DEFAULT_PARAMS[a.strategy] };
@@ -38,6 +41,15 @@ export function normalize(parsed: BotState, now: number): BotState {
   parsed.requestLog ??= [];
   parsed.health.restarts ??= 0;
   parsed.health.lastRestartAt ??= now;
+  // Accounts replaced on Dec 5, 2026 (quick trades only): their records move aside, untouched.
+  parsed.retired ??= {};
+  for (const id of RETIRED_IDS) {
+    if (parsed.live[id]) {
+      parsed.retired[id] = parsed.live[id]!;
+      delete parsed.live[id];
+    }
+    delete parsed.backtest?.[id];
+  }
   for (const a of ACCOUNTS) parsed.params[a.id] = { ...DEFAULT_PARAMS[a.strategy], ...(parsed.params[a.id] ?? {}) };
   for (const cfg of ACCOUNTS) {
     if (!parsed.live[cfg.id]) {

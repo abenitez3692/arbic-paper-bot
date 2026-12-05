@@ -2,7 +2,7 @@
 
 Simulated money only. Nothing here connects to a broker or places a real order.
 
-On Netlify the bot checks prices every 15 minutes. On your computer it watches crypto prices second by second and checks every 5 minutes. Claude will walk you through this live; this page is the reference.
+On Netlify the bot checks prices every 15 minutes. On your computer it watches crypto prices second by second and checks every minute, so quick trades get in and out faster. Claude will walk you through this live; this page is the reference.
 
 ## What you need
 - Your computer turned on, plugged in, and connected to the internet.
@@ -24,13 +24,13 @@ On a Mac:
 1. Press **Command + Space**, type **Terminal**, press **Enter**.
 2. Copy and paste this line, then press **Enter**:
 ```
-cd ~/Documents/arbic-paper-bot-main && npm install && node --experimental-strip-types src/server.ts
+cd ~/Documents/arbic-paper-bot-main && npm install && BAR_MINUTES=1 node --experimental-strip-types src/server.ts
 ```
 On Windows:
 1. Press the **Windows key**, type **PowerShell**, press **Enter**.
 2. Copy and paste this line, then press **Enter**:
 ```
-cd $HOME\Documents\arbic-paper-bot-main; npm install; node --experimental-strip-types src/server.ts
+cd $HOME\Documents\arbic-paper-bot-main; npm install; $env:BAR_MINUTES=1; node --experimental-strip-types src/server.ts
 ```
 3. When you see **Paper bot running**, it's working. Leave that window open.
 
@@ -43,6 +43,9 @@ cd $HOME\Documents\arbic-paper-bot-main; npm install; node --experimental-strip-
 - Mac: System Settings > Battery (or Energy) > turn on **Prevent automatic sleeping when the display is off**.
 - Windows: Settings > System > Power > set **Sleep** to **Never** when plugged in.
 - If the computer sleeps or restarts, the bot pauses. When you start it again (Step 3, line 2), it catches up on what it missed in the last 3 days.
+
+## 1-minute checks
+The start line above includes `BAR_MINUTES=1`, which makes the quick accounts check every minute. Free 1-minute stock prices only go back 7 days, so the stock accounts' practice tests cover a week instead of 30 days. To go back to 5-minute checks, leave that part out of the start line.
 
 ## Stopping it
 Click the Terminal or PowerShell window and press **Control + C**.

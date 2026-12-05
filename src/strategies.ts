@@ -5,7 +5,7 @@ import type { AccountState, MissedSignal, OptionContractRef, Position, Readings,
 import type { OptionChain } from "./data.ts";
 import { type Series, indexAt, ok } from "./series.ts";
 import { closePosition, equity, buyingPower, markPrice, openPosition, priceKey, rollDay, accrueBorrow, recordEquity } from "./engine.ts";
-import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_OPEN, MIN } from "./time.ts";
+import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_OPEN, MIN, REG_OPEN, REG_CLOSE } from "./time.ts";
 import { round } from "./indicators.ts";
 import { stepEnsemble } from "./lab.ts";
 import { CHOP_MIN_ER, SELECTIVE_MIN_ER, drawdownScale, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
@@ -26,6 +26,8 @@ export interface StepContext {
 }
 
 type P = Record<string, number>;
+/** maxHoldBars is counted in 5-minute steps, so a hold limit means the same clock time at any bar size. */
+export const holdLimitMs = (p: P): number => (p.maxHoldBars ?? 48) * 5 * MIN;
 const pct = (a: number, b: number) => round(((a - b) / b) * 100, 3);
 const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(2) : Math.abs(n) >= 1 ? n.toFixed(3) : n.toPrecision(4));
 
@@ -127,6 +129,11 @@ function marketBias(bias: Series | undefined, t: number): { bias: "long" | "shor
 /** Morning "sticky note": the symbols most in play, scored by opening gap x relative volume of the first 15 minutes. */
 function buildWatchlist(cfg: AccountConfig, a: AccountState, ctx: StepContext, t: number, size: number): void {
   const today = stockSessionKey(t);
+  let openingBars = 3; // the first 15 minutes, at any bar size
+  for (const s of Object.values(ctx.series)) {
+    openingBars = Math.max(1, Math.round((15 * MIN) / s.barMs));
+    break;
+  }
   const scores: Record<string, number> = {};
   for (const sym of cfg.universe) {
     const s = ctx.series[sym];
@@ -139,7 +146,7 @@ function buildWatchlist(cfg: AccountConfig, a: AccountState, ctx: StepContext, t
     for (let i = 0; i < s.candles.length && s.closeTimes[i]! <= t; i++) {
       const k = s.sessionKeys[i]!;
       const n = firstBarsBySession.get(k) ?? 0;
-      if (n < 3) {
+      if (n < openingBars) {
         firstBarsBySession.set(k, n + 1);
         firstVolBySession.set(k, (firstVolBySession.get(k) ?? 0) + s.candles[i]!.v);
       }
@@ -148,7 +155,7 @@ function buildWatchlist(cfg: AccountConfig, a: AccountState, ctx: StepContext, t
           sessionOpen = s.candles[i]!.o;
           prevClose = s.prevSessionClose[i]!;
         }
-        if (n < 3) firstToday.push(s.candles[i]!.v);
+        if (n < openingBars) firstToday.push(s.candles[i]!.v);
       }
     }
     for (const [k, v] of firstVolBySession) if (k !== today) priorFirst.push(v);
@@ -225,7 +232,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
       closePosition(cfg, a, pos, c, "market", t, "End of session: flat before the 8:00 PM pause", snapshot(s, i), version);
       continue;
     }
-    if ((t - pos.entryTime) / s.barMs >= p.maxHoldBars!) {
+    if (t - pos.entryTime >= holdLimitMs(p)) {
       closePosition(cfg, a, pos, c, "market", t, `Time stop: held ${Math.round((t - pos.entryTime) / 3_600_000)} hours`, snapshot(s, i), version);
     }
   }
@@ -313,6 +320,161 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
         `Stop ${fmt(stop)} (${p.stopAtr} ATR past VWAP), target ${fmt(target)} (${p.targetR}R).`;
       const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "limit", time: t, stop, target, reason, readings });
       if (opened) break; // one new trade per bar
+    }
+  }
+}
+
+
+// ---------------------------------------------------------------- Momentum (quick movers and poppers)
+
+/** Opening range: high and low of the first `minutes` of today's regular session (9:30 AM New York). Null until it is complete. */
+export function openingRange(s: Series, i: number, minutes: number): { high: number; low: number } | null {
+  const t = s.closeTimes[i]!;
+  const p = et(t);
+  if (p.minutes < REG_OPEN + minutes) return null;
+  let hi = -Infinity, lo = Infinity, n = 0;
+  for (let k = i; k >= 0; k--) {
+    const ck = s.closeTimes[k]!;
+    const pk = et(ck);
+    if (pk.date !== p.date) break;
+    const openMin = pk.minutes - s.barMs / MIN; // bar's open, in minutes after midnight New York
+    if (openMin >= REG_OPEN && pk.minutes <= REG_OPEN + minutes) {
+      hi = Math.max(hi, s.candles[k]!.h);
+      lo = Math.min(lo, s.candles[k]!.l);
+      n++;
+    }
+  }
+  return n > 0 ? { high: hi, low: lo } : null;
+}
+
+/** Stocks: the symbols moving most since yesterday's close at time t, biggest move first, with their % move. */
+export function topMovers(cfg: AccountConfig, ctx: StepContext, t: number, size: number): { symbol: string; movePct: number }[] {
+  const out: { symbol: string; movePct: number }[] = [];
+  for (const sym of cfg.universe) {
+    const s = ctx.series[sym];
+    const i = s ? indexAt(s, t) : -1;
+    if (!s || i < 0) continue;
+    const c = s.close[i]!, pc = s.prevSessionClose[i]!;
+    if (!ok(c, pc) || pc <= 0) continue;
+    out.push({ symbol: sym, movePct: round((c / pc - 1) * 100, 2) });
+  }
+  return out.sort((x, y) => Math.abs(y.movePct) - Math.abs(x.movePct)).slice(0, size);
+}
+
+async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: StepContext, t: number, version: number): Promise<void> {
+  const isStock = cfg.market === "stock";
+  const minute = et(t).minutes;
+
+  // 1) Manage open trades: stop, target, breakeven at +1R, then sell when momentum fades. Never held past the time limit,
+  //    and stocks are always flat before the 4:00 PM close (no overnight holds).
+  for (const pos of [...a.positions]) {
+    if (pos.market !== cfg.market) continue;
+    const s = ctx.series[pos.symbol];
+    const i = barAt(s, t);
+    if (!s || i < 0) continue;
+    const b = s.candles[i]!;
+    markPrice(a, pos.symbol, b.c, b.h, b.l);
+    if (exitIfHit(cfg, a, pos, s, i, t, version)) continue;
+    const long = pos.side === "long";
+    const r = pos.initialRisk;
+    const fav = long ? b.h - pos.entryPrice : pos.entryPrice - b.l;
+    if (!pos.breakevenArmed && r > 0 && fav >= r) {
+      pos.breakevenArmed = true;
+      pos.stop = pos.entryPrice;
+    }
+    const c = b.c, e9 = s.ema9[i]!;
+    if (pos.breakevenArmed && Number.isFinite(e9) && (long ? c < e9 : c > e9)) {
+      closePosition(cfg, a, pos, c, "market", t, `Momentum faded: closed back ${long ? "below" : "above"} the 9 EMA`, snapshot(s, i), version);
+      continue;
+    }
+    if (isStock && minute >= REG_CLOSE - 5) {
+      closePosition(cfg, a, pos, c, "market", t, "End of day: flat before the 4:00 PM close, no overnight holds", snapshot(s, i), version);
+      continue;
+    }
+    if (t - pos.entryTime >= holdLimitMs(p)) {
+      closePosition(cfg, a, pos, c, "market", t, `Time stop: held ${((t - pos.entryTime) / 3_600_000).toFixed(1)} hours`, snapshot(s, i), version);
+    }
+  }
+
+  // 2) New trades. Stocks: regular hours only, 9:45 AM to 3:30 PM, on today's top movers.
+  if (isStock && (!inRegularSession(t - 1) || minute < REG_OPEN + 15 || minute > REG_CLOSE - 30)) return;
+  const movers = isStock ? topMovers(cfg, ctx, t, p.moversSize ?? 4) : cfg.universe.map((symbol) => ({ symbol, movePct: Number.NaN }));
+  const mb = marketBias(ctx.bias, t);
+  const blockedAll = canEnter(a, p);
+
+  for (const { symbol: sym, movePct } of movers) {
+    if (a.positions.some((x) => x.symbol === sym)) continue;
+    const s = ctx.series[sym];
+    const i = barAt(s, t);
+    if (!s || i < 1) continue;
+    const c = s.close[i]!, v = s.vwap[i]!, e9 = s.ema9[i]!, e20 = s.ema20[i]!, rs = s.rsi14[i]!, at = s.atr14[i]!, rv = s.relVol[i]!;
+    const up = s.dcUpper[i]!, lo = s.dcLower[i]!;
+    if (!ok(c, v, e9, e20, rs, at, rv, up, lo) || at <= 0) continue;
+    const orb = isStock ? openingRange(s, i, p.orbMinutes ?? 30) : null;
+
+    const setups: { side: Side; core: string; level: number }[] = [];
+    const lookbackMin = Math.round((p.breakoutBars ?? 12) * 5);
+    if (orb && c > orb.high && s.close[i - 1]! <= orb.high) setups.push({ side: "long", core: `Opening-range breakout above ${fmt(orb.high)}`, level: orb.high });
+    else if (c > up) setups.push({ side: "long", core: `Breakout above the last ${lookbackMin} minutes' high ${fmt(up)}`, level: up });
+    if (orb && c < orb.low && s.close[i - 1]! >= orb.low) setups.push({ side: "short", core: `Opening-range breakdown below ${fmt(orb.low)}`, level: orb.low });
+    else if (c < lo) setups.push({ side: "short", core: `Breakdown below the last ${lookbackMin} minutes' low ${fmt(lo)}`, level: lo });
+
+    for (const { side, core, level } of setups) {
+      const long = side === "long";
+      const fails: string[] = [];
+      if (!long && !cfg.allowShort) fails.push("shortsDisabled");
+      if (rv < p.spikeRelVol!) fails.push("noVolumeSpike");
+      if (long ? c <= v : c >= v) fails.push("vwapSide");
+      if (long ? e9 <= e20 : e9 >= e20) fails.push("emaTrend");
+      if (long ? rs > p.rsiLongMax! : rs < p.rsiShortMin!) fails.push("overextended");
+      if (Math.abs(c - v) > p.maxExtAtr! * at) fails.push("tooStretched");
+      if (mb.bias === (long ? "short" : "long")) fails.push("marketAgainst");
+      if (isStock && Number.isFinite(movePct) && (long ? movePct <= 0 : movePct >= 0)) fails.push("againstDaysMove");
+      const er = efficiencyRatio(s, i);
+      if (Number.isFinite(er) && er < CHOP_MIN_ER) fails.push("choppy");
+      const news = newsEvent(t);
+      if (news) fails.push("newsEvent");
+      if (blockedAll) fails.push(blockedAll.split(":")[0]!);
+
+      // Stop: beyond the breakout level or 1.5 ATR, whichever is closer to price (a failed breakout gets out fast).
+      const atrStop = long ? c - p.stopAtr! * at : c + p.stopAtr! * at;
+      const lvlStop = long ? level - 0.25 * at : level + 0.25 * at;
+      let stop = long ? Math.max(atrStop, lvlStop) : Math.min(atrStop, lvlStop);
+      if (long ? stop >= c * 0.998 : stop <= c * 1.002) stop = long ? c * 0.998 : c * 1.002;
+      const risk = Math.abs(c - stop);
+      const target = long ? c + p.targetR! * risk : c - p.targetR! * risk;
+      const readings: Readings = {
+        ...snapshot(s, i),
+        setup: core,
+        marketBias: mb.bias,
+        biasDetail: mb.note,
+        breakoutLevel: round(level, 6),
+        stop: round(stop, 6),
+        target: round(target, 6),
+        efficiency: Number.isFinite(er) ? round(er, 3) : "n/a",
+        ...(Number.isFinite(movePct) ? { dayMovePct: movePct } : {}),
+        ...(orb ? { openingHigh: round(orb.high, 6), openingLow: round(orb.low, 6) } : {}),
+        ...(news ? { newsEvent: news } : {}),
+      };
+      if (fails.length === 1) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: fails[0]!, price: c, readings });
+        continue;
+      }
+      if (fails.length > 1) continue;
+      const vs = volScale(s, i);
+      const qty = sizeByRisk(a, cfg, c, stop, p.riskPct!, p.maxPositionPct!, t, vs);
+      if (qty <= 0) {
+        noteMissed(a, { time: t, accountId: a.id, symbol: sym, side, blockedBy: "notEnoughCash", price: c, readings });
+        continue;
+      }
+      readings.sizeScale = round(vs * drawdownScale(a).scale, 3);
+      const reason =
+        `${long ? "LONG" : "SHORT"} ${sym}: ${core} on a volume spike (${rv.toFixed(1)}x average)` +
+        `${Number.isFinite(movePct) ? `, a top mover today (${movePct > 0 ? "+" : ""}${movePct}%)` : ""}. ` +
+        `Price ${long ? "above" : "below"} VWAP, 9 EMA ${long ? ">" : "<"} 20 EMA, RSI ${rs.toFixed(0)}. ` +
+        `Stop ${fmt(stop)}, target ${fmt(target)} (${p.targetR}R), out within ${((p.maxHoldBars ?? 36) * 5) / 60} hours.`;
+      const opened = openPosition(a, { cfg, symbol: sym, side, qty, price: c, style: "market", time: t, stop, target, reason, readings });
+      if (opened) break;
     }
   }
 }
@@ -576,6 +738,9 @@ export async function stepAt(cfg: AccountConfig, a: AccountState, p: P, ctx: Ste
     case "vwap_intraday":
       await stepVwapIntraday(cfg, a, p, ctx, t, version);
       if (ctx.ensemble?.length) stepEnsemble(cfg, a, p, ctx, t, version);
+      break;
+    case "momentum_intraday":
+      await stepMomentum(cfg, a, p, ctx, t, version);
       break;
     case "vwap_trend_daily":
       await stepTrendDaily(cfg, a, p, ctx, t, version);

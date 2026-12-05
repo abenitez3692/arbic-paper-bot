@@ -17,20 +17,26 @@ test("the options account trades crypto only while its market is closed", () => 
   assert.equal(cryptoShiftWindow(ny("2026-12-08T16:05:00")), true, "after the close");
 });
 
-test("stock accounts follow the 23/5 stock hours and switch to crypto only on weekends and in the daily pause", () => {
+test("Stocks Fast follows the 23/5 stock hours and switches to crypto only on weekends and in the daily pause", () => {
   const fast = ACCOUNTS.find((c) => c.id === "stocks-fast")!;
-  const swing = ACCOUNTS.find((c) => c.id === "stocks-swing")!;
   assert.equal(cryptoShiftWindow(ny("2026-12-08T17:00:00"), fast), false, "after hours trades stocks");
   assert.equal(cryptoShiftWindow(ny("2026-12-08T20:30:00"), fast), true, "8 to 9 PM pause");
   assert.equal(cryptoShiftWindow(ny("2026-12-08T20:55:00"), fast), false, "switching back before the 9 PM open");
   assert.equal(cryptoShiftWindow(ny("2026-12-08T23:00:00"), fast), false, "overnight trades stocks");
   assert.equal(cryptoShiftWindow(ny("2026-12-08T23:00:00"), fast, true), true, "overnight falls back to crypto with no overnight prices");
-  assert.equal(cryptoShiftWindow(ny("2026-12-08T23:00:00"), swing, true), false, "the swing account keeps its stocks overnight");
-  assert.equal(cryptoShiftWindow(ny("2026-12-11T21:00:00"), swing), true, "Friday night");
-  assert.equal(cryptoShiftWindow(ny("2026-12-13T20:00:00"), swing), true, "Sunday before the open");
-  assert.equal(cryptoShiftWindow(ny("2026-12-13T21:30:00"), swing), false, "Sunday after the 9 PM open");
+  assert.equal(cryptoShiftWindow(ny("2026-12-11T21:00:00"), fast), true, "Friday night");
+  assert.equal(cryptoShiftWindow(ny("2026-12-13T21:30:00"), fast), false, "Sunday after the 9 PM open");
   assert.equal(inStockSession(ny("2026-12-12T12:00:00")), false, "Saturday closed");
   assert.equal(stockSessionKey(ny("2026-12-08T22:00:00")), "2026-12-09", "overnight counts toward the next day");
+});
+
+test("Stocks Momentum trades stocks in regular hours only and crypto the rest of the time", () => {
+  const mom = ACCOUNTS.find((c) => c.id === "stocks-momentum")!;
+  assert.equal(cryptoShiftWindow(ny("2026-12-08T10:30:00"), mom), false, "regular hours");
+  assert.equal(cryptoShiftWindow(ny("2026-12-08T09:25:00"), mom), false, "switching back before the open");
+  assert.equal(cryptoShiftWindow(ny("2026-12-08T17:00:00"), mom), true, "after the close");
+  assert.equal(cryptoShiftWindow(ny("2026-12-08T23:00:00"), mom), true, "overnight");
+  assert.equal(cryptoShiftWindow(ny("2026-12-12T12:00:00"), mom), true, "Saturday");
 });
 
 test("crypto shift uses Crypto Fast rules on the stock account's own money", () => {
