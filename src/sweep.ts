@@ -66,8 +66,11 @@ const EXITS: Record<string, number>[] = [
 ];
 const EXIT_KEYS = ["partialPct", "partialR", "trailAtr"];
 
+/** Bump when the grid changes, so a new grid runs at the next check instead of waiting 6 hours. */
+export const SWEEP_GRID = "2";
+
 export function sweepDue(state: BotState, now: number): boolean {
-  if (!state.jobs.sweep) return true;
+  if (!state.jobs.sweep || state.jobs.sweepGrid !== SWEEP_GRID) return true;
   const last = Number(state.jobs.sweep);
   return !Number.isFinite(last) || now - last >= SWEEP_EVERY_MS;
 }
@@ -93,6 +96,7 @@ const signed = (x: number) => `${x >= 0 ? "+" : "-"}$${Math.abs(x).toFixed(2)}`;
 
 export async function runSweep(state: BotState, now: number, version: (id: string) => number): Promise<SweepReport> {
   state.jobs.sweep = String(now);
+  state.jobs.sweepGrid = SWEEP_GRID;
   const started = Date.now();
   const recentWin = { from: now - WINDOW_DAYS * DAY, to: now };
   const freshWin = { from: now - 2 * WINDOW_DAYS * DAY, to: now - WINDOW_DAYS * DAY };

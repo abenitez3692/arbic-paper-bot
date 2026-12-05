@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickBest, sweepDue, SWEEP_EVERY_MS, type SweepRow } from "../src/sweep.ts";
+import { pickBest, sweepDue, SWEEP_EVERY_MS, SWEEP_GRID, type SweepRow } from "../src/sweep.ts";
 import type { Metrics } from "../src/types.ts";
 
 const m = (trades: number, netPnl: number, dd = 1): Metrics => ({ trades, wins: 0, netPnl, winRate: 50, maxDrawdownPct: dd, profitFactor: 1, score: 0 });
@@ -26,6 +26,7 @@ test("sweep runs every 6 hours", () => {
   const st = { jobs: {} } as never as Parameters<typeof sweepDue>[0];
   assert.equal(sweepDue(st, 1_000), true);
   st.jobs.sweep = String(1_000);
+  st.jobs.sweepGrid = SWEEP_GRID;
   assert.equal(sweepDue(st, 1_000 + SWEEP_EVERY_MS - 1), false);
   assert.equal(sweepDue(st, 1_000 + SWEEP_EVERY_MS), true);
 });
