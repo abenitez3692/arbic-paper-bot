@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Paper-only (simulated) trading bot: five $100 accounts on live public market data. No real orders: the only broker link is an optional copy to an Alpaca paper (practice) account.",
   "scripts": {
+    "start": "node start.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types test/*.test.ts"
   },
@@ -15,5 +16,8 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=22.6"
   }
 }

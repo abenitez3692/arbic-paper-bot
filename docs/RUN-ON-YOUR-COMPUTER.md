@@ -1,54 +1,69 @@
-# Moving the paper bot to your computer
+# Running the paper bot on your computer
 
-Simulated money only. Nothing here connects to a broker or places a real order.
+Simulated money only. Nothing here connects to a real-money broker or places a real order. It costs nothing: no Netlify, no hosting.
 
-On Netlify the bot checks prices every 15 minutes. On your computer it watches crypto prices second by second and checks every minute, so quick trades get in and out faster. Claude will walk you through this live; this page is the reference.
+On your computer the bot watches crypto prices second by second and checks every minute.
 
 ## What you need
-- Your computer turned on, plugged in, and connected to the internet.
-- About 15 minutes.
+- Your computer on, plugged in, and connected to the internet.
+- About 15 minutes the first time.
 
 ## Step 1: Install Node (one time)
 1. Open https://nodejs.org in your browser.
-2. Click the big button that says **LTS** (version 22 or newer).
-3. Open the file it downloads and click **Continue / Next** until it says **Installed**.
+2. Click the button marked **LTS**.
+3. Open the file it downloads and click **Continue** (Mac) or **Next** (Windows) until it says it's installed.
 
-## Step 2: Get the bot onto your computer (one time)
+## Step 2: Download the bot (one time)
 1. Open https://github.com/abenitez3692/arbic-paper-bot
 2. Click the green **Code** button, then **Download ZIP**.
-3. Open your Downloads folder and double-click the ZIP. You get a folder called **arbic-paper-bot-main**.
-4. Move that folder to your Documents folder.
+3. In your Downloads folder, double-click the ZIP (Windows: right-click it, **Extract All**, **Extract**).
+4. You now have a folder called **arbic-paper-bot-main**. Drag it to your Documents folder.
 
 ## Step 3: Start it
 On a Mac:
 1. Press **Command + Space**, type **Terminal**, press **Enter**.
-2. Copy and paste this line, then press **Enter**:
+2. Type `cd` and a space. Don't press Enter yet.
+3. Drag the **arbic-paper-bot-main** folder from Finder into the Terminal window, then press **Enter**.
+4. Paste this and press **Enter**:
 ```
-cd ~/Documents/arbic-paper-bot-main && npm install && BAR_MINUTES=1 node --experimental-strip-types src/server.ts
+npm install && npm start
 ```
+
 On Windows:
-1. Press the **Windows key**, type **PowerShell**, press **Enter**.
-2. Copy and paste this line, then press **Enter**:
+1. Open the **arbic-paper-bot-main** folder in File Explorer.
+2. Click the address bar at the top, type `cmd`, press **Enter**. A black window opens.
+3. Paste this and press **Enter**:
 ```
-cd $HOME\Documents\arbic-paper-bot-main; npm install; $env:BAR_MINUTES=1; node --experimental-strip-types src/server.ts
+npm install && npm start
 ```
-3. When you see **Paper bot running**, it's working. Leave that window open.
+
+When you see **Paper bot running**, it's working. Leave that window open. Lines that say a price fetch failed now and then are normal; the bot retries.
 
 ## Step 4: Open your dashboard
 1. In your browser, go to http://localhost:8080
-2. The first time, it asks you to choose a password. Pick one with 10 or more characters.
+2. The first time, it asks you to choose a password (10 or more characters).
 3. Only your own computer can open this page.
 
 ## Step 5: Keep it awake
-- Mac: System Settings > Battery (or Energy) > turn on **Prevent automatic sleeping when the display is off**.
-- Windows: Settings > System > Power > set **Sleep** to **Never** when plugged in.
-- If the computer sleeps or restarts, the bot pauses. When you start it again (Step 3, line 2), it catches up on what it missed in the last 3 days.
+- Mac: System Settings, Battery (or Energy), turn on **Prevent automatic sleeping when the display is off**.
+- Windows: Settings, System, Power, set **Sleep** to **Never** when plugged in.
 
-## 1-minute checks
-The start line above includes `BAR_MINUTES=1`, which makes the quick accounts check every minute. Free 1-minute stock prices only go back 7 days, so the stock accounts' practice tests cover a week instead of 30 days. To go back to 5-minute checks, leave that part out of the start line.
+## Starting it again later
+If the computer restarts or you closed the window, repeat Step 3 but paste only:
+```
+npm start
+```
+It catches up on what it missed in the last 3 days.
 
 ## Stopping it
-Click the Terminal or PowerShell window and press **Control + C**.
+Click the Terminal or black window and press **Control + C**.
 
-## Netlify vs your computer
-Both keep their own paper accounts. Claude will switch the Netlify one off (or keep it as a backup) once your computer version is running, so they don't both use your Netlify credits.
+## Optional: Alpaca practice account
+1. In the **arbic-paper-bot-main** folder, double-click **alpaca-keys.txt**.
+2. Paste your Alpaca practice Key ID right after `ALPACA_PAPER_KEY_ID=` and your secret right after `ALPACA_PAPER_SECRET_KEY=`, with no spaces.
+3. Save the file, then stop and start the bot.
+Only practice keys (they start with PK) are accepted, and the bot only talks to Alpaca's practice address.
+
+## Good to know
+- Your paper history lives in the **data** folder inside **arbic-paper-bot-main**. Keep that folder if you ever download a newer version.
+- 1-minute checks are on by default. Free 1-minute stock prices only go back 7 days, so stock practice tests cover a week.

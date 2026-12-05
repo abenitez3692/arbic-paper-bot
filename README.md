@@ -13,8 +13,8 @@ Nothing is held for days. The dashboard's grades tab compares the quick accounts
 Ten methods found on GitHub are rebuilt from their rules and tested next to VWAP in a strategy lab; the best three per market also trade inside the quick accounts.
 
 ## Where it runs
-- **Now:** its own Netlify project on the free plan, checking every 15 minutes. The dashboard sits at a secret address with a password.
-- **Later:** your own computer, second by second, with 1-minute checks. See `docs/RUN-ON-YOUR-COMPUTER.md`.
+- **Before:** its own Netlify project on the free plan, checking every 15 minutes (removed Dec 5).
+- **Now:** your own computer, second by second, with 1-minute checks: `npm install && npm start`. Step-by-step guide: `docs/RUN-ON-YOUR-COMPUTER.md`.
 
 Netlify builds and deploys every update to `main` (15 credits each), so updates are batched.
 
