@@ -9,6 +9,7 @@ import { et, inRegularSession, inStockSession, stockSessionKey, EXT_CLOSE, EXT_O
 import { round } from "./indicators.ts";
 import { stepEnsemble } from "./lab.ts";
 import { PRACTICE_ID, stepPractice } from "./practice.ts";
+import { capRisk, killSwitch } from "./risk.ts";
 import { CHOP_MIN_ER, SELECTIVE_MIN_ER, drawdownScale, efficiencyRatio, newsEvent, volScale } from "./guards.ts";
 import { newsVerdict, reviewerVerdict, riskVerdict, scanOrder, stamp, trendVerdict, type Intel } from "./agents.ts";
 import { daysTo, modeledQuote, pickFromChain, pickModeled, realizedVol, type PickRules } from "./options.ts";
@@ -67,6 +68,8 @@ export function barAt(s: Series | undefined, t: number): number {
 
 export function canEnter(a: AccountState, p: P): string | null {
   if (a.haltedReason) return a.haltedReason;
+  const kill = killSwitch(a);
+  if (kill) { a.haltedReason = kill; return kill; }
   const eq = equity(a);
   if (p.dailyLossPct && eq < a.dayStartEquity * (1 - p.dailyLossPct)) {
     a.haltedReason = `dailyLossLimit: down ${(((a.dayStartEquity - eq) / a.dayStartEquity) * 100).toFixed(1)}% today, no new trades until tomorrow`;
@@ -88,7 +91,8 @@ function noteMissed(a: AccountState, m: MissedSignal): void {
 }
 
 /** Size by risk: lose `riskPct` of equity if the stop is hit, capped by position size and buying power. */
-export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, stop: number, riskPct: number, maxPositionPct: number, t: number, vol = 1): number {
+export function sizeByRisk(a: AccountState, cfg: AccountConfig, entry: number, stop: number, riskPctIn: number, maxPositionPctIn: number, t: number, vol = 1): number {
+  const { riskPct, maxPositionPct } = capRisk(riskPctIn, maxPositionPctIn); // the risk file's hard caps
   const eq = equity(a);
   const risk = Math.abs(entry - stop);
   if (!(risk > 0)) return 0;
@@ -133,7 +137,25 @@ export function scaleOutAndTrail(cfg: AccountConfig, a: AccountState, pos: Posit
   const long = pos.side === "long";
   const r = pos.initialRisk;
   const partialPct = p.partialPct ?? 0;
-  if (partialPct > 0 && !pos.partialTaken && r > 0) {
+  const rungs = Math.round(p.ladderSteps ?? 0);
+  if (rungs > 0 && r > 0) {
+    // Take-profit ladder: a piece sold at +1R, +2R, ... +{rungs}R; the last piece rides behind a trailing stop.
+    const through = pos.market === "option" ? 0 : cfg.fees.spreadPct ?? 0;
+    pos.qty0 ??= pos.qty;
+    const piece = pos.qty0 / (rungs + 1);
+    while ((pos.ladderDone ?? 0) < rungs && a.positions.includes(pos)) {
+      const k = (pos.ladderDone ?? 0) + 1;
+      const level = long ? pos.entryPrice + k * r : pos.entryPrice - k * r;
+      if (!(long ? b.h >= level * (1 + through) : b.l <= level * (1 - through))) break;
+      pos.ladderDone = k;
+      pos.partialTaken = true;
+      closePartial(cfg, a, pos, Math.min(0.999, piece / pos.qty), level, "limit", t, `Take-profit ladder rung ${k} of ${rungs}: sold ${Math.round(100 / (rungs + 1))}% of the position at ${fmt(level)} (+${k}R); ${k === 1 ? "stop moved to breakeven" : `stop raised to +${k - 1}R`}`, snapshot(s, i), version);
+      pos.breakevenArmed = true;
+      const lock = long ? pos.entryPrice + (k - 1) * r : pos.entryPrice - (k - 1) * r;
+      pos.stop = long ? Math.max(pos.stop, lock) : Math.min(pos.stop, lock);
+    }
+    if (pos.ladderDone && pos.ladderDone >= rungs && pos.target != null) pos.target = null; // the last piece is trailed, not capped
+  } else if (partialPct > 0 && !pos.partialTaken && r > 0) {
     const level = long ? pos.entryPrice + (p.partialR ?? 1) * r : pos.entryPrice - (p.partialR ?? 1) * r;
     const through = pos.market === "option" ? 0 : cfg.fees.spreadPct ?? 0;
     if (long ? b.h >= level * (1 + through) : b.l <= level * (1 - through)) {
@@ -272,6 +294,7 @@ async function stepVwapIntraday(cfg: AccountConfig, a: AccountState, p: P, ctx: 
     if (!s || i < 0) continue;
     const b = s.candles[i]!;
     markPrice(a, pos.symbol, b.c, b.h, b.l);
+    if ((p.ladderSteps ?? 0) > 0) pos.target = null; // ladder mode: profit is taken in rungs, not one fixed target
     if (exitIfHit(cfg, a, pos, s, i, t, version)) continue;
     const long = pos.side === "long";
     const r = pos.initialRisk;
@@ -450,6 +473,7 @@ async function stepMomentum(cfg: AccountConfig, a: AccountState, p: P, ctx: Step
     if (!s || i < 0) continue;
     const b = s.candles[i]!;
     markPrice(a, pos.symbol, b.c, b.h, b.l);
+    if ((p.ladderSteps ?? 0) > 0) pos.target = null; // ladder mode: profit is taken in rungs, not one fixed target
     if (exitIfHit(cfg, a, pos, s, i, t, version)) continue;
     const long = pos.side === "long";
     const r = pos.initialRisk;

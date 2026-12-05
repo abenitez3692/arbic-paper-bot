@@ -47,6 +47,9 @@ export interface Position {
   breakevenArmed: boolean;
   /** Part of the position already sold at the first profit level (scale-out). */
   partialTaken?: boolean;
+  /** Take-profit ladder: rungs already sold, and the size before the first rung. */
+  ladderDone?: number;
+  qty0?: number;
   bestPrice: number; // most favourable price seen (for max favourable excursion)
   worstPrice: number;
   option?: OptionContractRef;
@@ -227,6 +230,10 @@ export interface BotState {
   paramHistory: ParamChange[];
   /** Latest crypto tuning sweep (every 6 hours): every version tested and which one went live. */
   sweep?: import("./sweep.ts").SweepReport | null;
+  /** The researcher/critic log: one rule changed per pass, kept, rejected, killed, reverted or confirmed. */
+  mutations?: import("./mutate.ts").MutationEntry[];
+  /** The HOLD/FLAT desk: two paper books on the same Bitcoin candles and fees. */
+  desk?: import("./desk.ts").DeskReport | null;
   /** The news agent's latest reading: free crypto headlines and the Fear & Greed index. */
   intel?: import("./agents.ts").Intel | null;
   /** Today's stock movers the stock accounts scan on top of their fixed lists. */

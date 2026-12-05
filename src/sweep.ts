@@ -16,6 +16,7 @@ import { replay, metrics } from "./backtest.ts";
 import { CHOP_MIN_ER } from "./guards.ts";
 import { DAY } from "./time.ts";
 import { round } from "./indicators.ts";
+import { judgeKept, mutatePasses } from "./mutate.ts";
 
 export const SWEEP_EVERY_MS = 6 * 3_600_000;
 const WINDOW_DAYS = 30;
@@ -61,13 +62,17 @@ const GRIDS: GridDef[] = [
 
 /** Exit styles tested: the plain stop and target, and scale-out (half off at +1R, the rest trailed 1.5 ATR behind the best price). */
 const EXITS: Record<string, number>[] = [
-  { partialPct: 0, partialR: 1, trailAtr: 0 },
-  { partialPct: 0.5, partialR: 1, trailAtr: 1.5 },
+  { partialPct: 0, partialR: 1, trailAtr: 0, ladderSteps: 0 },
+  { partialPct: 0.5, partialR: 1, trailAtr: 1.5, ladderSteps: 0 },
+  // Take-profit ladder: a quarter sold at +1R, +2R and +3R, the last quarter trailed 1.5 ATR behind the best price.
+  { partialPct: 0, partialR: 1, trailAtr: 1.5, ladderSteps: 3 },
 ];
-const EXIT_KEYS = ["partialPct", "partialR", "trailAtr"];
+const EXIT_KEYS = ["partialPct", "partialR", "trailAtr", "ladderSteps"];
+/** Researcher/critic passes per account per sweep (each pass is 4 replays). */
+const MUTATION_PASSES = 2;
 
 /** Bump when the grid changes, so a new grid runs at the next check instead of waiting 6 hours. */
-export const SWEEP_GRID = "3";
+export const SWEEP_GRID = "4";
 
 export function sweepDue(state: BotState, now: number): boolean {
   if (!state.jobs.sweep || state.jobs.sweepGrid !== SWEEP_GRID) return true;
@@ -115,12 +120,16 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
         notes.push(`${g.accountId}: prices unavailable (${e instanceof Error ? e.message : String(e)})`);
         return;
       }
-      const curr = { ...base, chopMinEr: base.chopMinEr ?? CHOP_MIN_ER, partialPct: base.partialPct ?? 0, partialR: base.partialR ?? 1, trailAtr: base.trailAtr ?? 0 };
+      const judged = judgeKept(state, cfg, now);
+      if (judged?.verdict === "reverted") notes.push(`${g.accountId}: ${judged.why}`);
+      const base2 = state.params[g.accountId]!;
+      const curr = { ...base2, chopMinEr: base2.chopMinEr ?? CHOP_MIN_ER, partialPct: base2.partialPct ?? 0, partialR: base2.partialR ?? 1, trailAtr: base2.trailAtr ?? 0, ladderSteps: base2.ladderSteps ?? 0 };
       const keys = [g.volKey, "chopMinEr", ...EXIT_KEYS];
       const variants: { label: string; params: Record<string, number>; current: boolean }[] = [{ label: label(g, curr), params: curr, current: true }];
       for (const ex of EXITS)
         for (const v of g.vol)
           for (const c of g.chop) {
+            if (ex.ladderSteps && (v === g.vol[0] || v === g.vol[g.vol.length - 1])) continue; // ladder: middle volume settings only, to stay in time
             const p = { ...curr, [g.volKey]: v, chopMinEr: c, ...ex };
             if (!sameParams(p, curr, keys)) variants.push({ label: label(g, p), params: p, current: false });
           }
@@ -144,6 +153,17 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
         const lifted = liftCryptoStreaks(state, cfg);
         if (lifted.length) note += ` The 3-losses-in-a-row pause ended early for ${lifted.join(", ")}: the live rules just re-proved themselves on both windows.`;
       }
+      // Researcher/critic: one rule changed per pass on top of whatever the grid chose.
+      if (row.fresh && Date.now() - started < TIME_BUDGET_MS - 60_000) {
+        try {
+          const run = await mutatePasses({ state, cfg, raw: { recent: rawRecent, unseen: rawFresh }, win: { recent: recentWin, unseen: freshWin }, baseline: { recent: row.recent, unseen: row.fresh }, version: version(g.accountId), passes: MUTATION_PASSES, now, deadline: started + TIME_BUDGET_MS });
+          const kept = run.entries.filter((e) => e.verdict === "kept");
+          note += ` Researcher tried ${run.entries.length} one-rule change${run.entries.length === 1 ? "" : "s"}: ${run.entries.map((e) => `${e.param} ${e.from}→${e.to} ${e.verdict}`).join(", ") || "none"}.${kept.length ? " Kept changes are live and get undone automatically if their live trades lose money." : ""}`;
+          if (run.notes.length) notes.push(`${g.accountId}: ${run.notes.join("; ")}`);
+        } catch (e) {
+          notes.push(`${g.accountId}: researcher failed (${e instanceof Error ? e.message : String(e)})`);
+        }
+      }
       report.accounts.push({ accountId: g.accountId, rows: rows.sort((a, b) => total(b) - total(a)), chosen: row.label, promoted, why: note });
     }),
   );
@@ -158,7 +178,7 @@ export async function runSweep(state: BotState, now: number, version: (id: strin
 function label(g: GridDef, p: Record<string, number>): string {
   const vol = `volume ≥ ${p[g.volKey]}x average`;
   const chop = p.chopMinEr ? `trend filter ${p.chopMinEr}` : "no trend filter";
-  const exit = p.partialPct ? `take ${Math.round(p.partialPct * 100)}% at +${p.partialR}R then trail ${p.trailAtr} ATR` : "fixed stop and target";
+  const exit = p.ladderSteps ? `take-profit ladder (${p.ladderSteps} rungs) then trail ${p.trailAtr} ATR` : p.partialPct ? `take ${Math.round(p.partialPct * 100)}% at +${p.partialR}R then trail ${p.trailAtr} ATR` : "fixed stop and target";
   return `${vol}, ${chop}, ${exit}`;
 }
 

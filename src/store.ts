@@ -4,6 +4,7 @@ import type { BotState } from "./types.ts";
 import type { Storage } from "./storage.ts";
 import { DEFAULT_PARAMS, ACCOUNTS } from "./config.ts";
 import { newAccount } from "./engine.ts";
+import { enforceRisk } from "./risk.ts";
 import { LAB } from "./lab.ts";
 import { SHADOWS, shadowCfg } from "./selective.ts";
 
@@ -51,6 +52,8 @@ export function normalize(parsed: BotState, now: number): BotState {
     delete parsed.backtest?.[id];
   }
   for (const a of ACCOUNTS) parsed.params[a.id] = { ...DEFAULT_PARAMS[a.strategy], ...(parsed.params[a.id] ?? {}) };
+  // The risk file wins over anything a learning loop wrote: this runs on every load, so before every check.
+  for (const a of ACCOUNTS) enforceRisk(a.strategy, parsed.params[a.id]!);
   for (const cfg of ACCOUNTS) {
     if (!parsed.live[cfg.id]) {
       const a = newAccount(cfg, "live", now);

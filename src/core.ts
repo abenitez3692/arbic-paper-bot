@@ -21,6 +21,7 @@ import { SHADOWS, shadowCfg, shadowParams } from "./selective.ts";
 import { benchSymbolFor, updateBenchmarks, windowReturn } from "./benchmark.ts";
 import { refreshIntel, reviewerVerdict } from "./agents.ts";
 import { buildAgentBoard, logCheck, snapshotBefore } from "./activity.ts";
+import { DESK_SYMBOL, runDesk } from "./desk.ts";
 import { PRACTICE, liftLossStreak, practiceActive, practiceParams } from "./practice.ts";
 
 export const MAX_CATCHUP_MS = 3 * DAY;
@@ -307,6 +308,12 @@ export async function tick(state: BotState, now: number, onCtx?: (cfg: AccountCo
     if (f) state.agentBoard = buildAgentBoard(state, f.cfg, f.ctx, now) ?? state.agentBoard ?? null;
   } catch (e) {
     recordError(state, "agent board", e);
+  }
+  try {
+    const f = fastCtx as { cfg: AccountConfig; ctx: StepContext } | null;
+    if (f) state.desk = runDesk(f.cfg, f.ctx.series[DESK_SYMBOL], now) ?? state.desk ?? null;
+  } catch (e) {
+    recordError(state, "hold/flat desk", e);
   }
   try {
     logCheck(state, before, ACCOUNTS, now);
