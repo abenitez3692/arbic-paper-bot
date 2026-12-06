@@ -1,6 +1,0 @@
-Optional: Alpaca PRACTICE (paper) keys. Leave blank and the bot just runs its own simulator.
-Paste each key right after the = sign, with no spaces, then save this file.
-The bot only accepts practice keys (they start with PK) and only talks to Alpaca's practice address.
-
-ALPACA_PAPER_KEY_ID=
-ALPACA_PAPER_SECRET_KEY=

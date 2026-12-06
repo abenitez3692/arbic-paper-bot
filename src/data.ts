@@ -33,27 +33,126 @@ async function getJson(url: string, source: string, timeoutMs = 12_000): Promise
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- Crypto (Coinbase Exchange) ----------
+// Coinbase's free public API answers HTTP 429 when asked too fast. Three things keep the bot under it:
+//   1. one shared queue paces every Coinbase request (about 4 a second), live checks ahead of backtests;
+//   2. a 429 or a 5xx waits and retries (1s, 2s, 4s, 8s) and slows the whole queue down meanwhile;
+//   3. candles are cached per coin and bar size, so a 1-minute check fetches only the newest few bars
+//      once per coin instead of re-downloading three days of history for every account.
 
-/** Coinbase granularities allowed: 60, 300, 900, 3600, 21600, 86400 seconds. Max 300 candles per request. */
-export async function coinbaseCandles(product: string, granularitySec: number, fromMs: number, toMs: number): Promise<Candle[]> {
+const CB_GAP_MS = 250;
+const CB_MAX_BARS = 50_000;
+let cbNext = 0;
+let cbPumping = false;
+const cbQueues: [Array<() => void>, Array<() => void>] = [[], []];
+
+function cbSlot(high: boolean): Promise<void> {
+  return new Promise((resolve) => {
+    cbQueues[high ? 0 : 1].push(resolve);
+    void cbPump();
+  });
+}
+
+async function cbPump(): Promise<void> {
+  if (cbPumping) return;
+  cbPumping = true;
+  try {
+    for (;;) {
+      const next = cbQueues[0].shift() ?? cbQueues[1].shift();
+      if (!next) break;
+      const wait = cbNext - Date.now();
+      if (wait > 0) await sleep(wait);
+      cbNext = Date.now() + CB_GAP_MS;
+      next();
+    }
+  } finally {
+    cbPumping = false;
+  }
+}
+
+async function coinbaseGet(url: string, high: boolean): Promise<unknown> {
+  for (let attempt = 0; ; attempt++) {
+    await cbSlot(high);
+    try {
+      return await getJson(url, "coinbase");
+    } catch (e) {
+      const transient = e instanceof FeedError && /HTTP (429|5\d\d)/.test(e.message);
+      if (!transient || attempt >= 4) throw e;
+      cbNext = Math.max(cbNext, Date.now() + 1000 * 2 ** attempt);
+    }
+  }
+}
+
+async function coinbaseRange(product: string, granularitySec: number, fromMs: number, toMs: number, high: boolean, into: Map<number, Candle>): Promise<void> {
   const step = granularitySec * 1000 * 300;
-  const out = new Map<number, Candle>();
   for (let start = fromMs; start < toMs; start += step) {
     const end = Math.min(start + step, toMs);
     const url =
       `https://api.exchange.coinbase.com/products/${encodeURIComponent(product)}/candles` +
       `?granularity=${granularitySec}&start=${new Date(start).toISOString()}&end=${new Date(end).toISOString()}`;
-    const raw = await getJson(url, "coinbase");
+    const raw = await coinbaseGet(url, high);
     if (!Array.isArray(raw)) throw new FeedError("coinbase", `unexpected response for ${product}`);
     for (const row of raw) {
       if (!Array.isArray(row) || row.length < 6) continue;
-      const [time, low, high, open, close, volume] = row.map(Number) as [number, number, number, number, number, number];
-      if (![time, low, high, open, close, volume].every(Number.isFinite)) continue;
-      out.set(time * 1000, { t: time * 1000, o: open, h: high, l: low, c: close, v: volume });
+      const [time, low, high_, open, close, volume] = row.map(Number) as [number, number, number, number, number, number];
+      if (![time, low, high_, open, close, volume].every(Number.isFinite)) continue;
+      into.set(time * 1000, { t: time * 1000, o: open, h: high_, l: low, c: close, v: volume });
     }
-    if (toMs - fromMs > step) await sleep(150); // stay well under the public rate limit
   }
-  return [...out.values()].sort((a, b) => a.t - b.t);
+}
+
+interface CbCache {
+  from: number;
+  to: number;
+  bars: Map<number, Candle>;
+  lock: Promise<unknown>;
+}
+const cbCache = new Map<string, CbCache>();
+
+async function cbFill(c: CbCache, product: string, granularitySec: number, fromMs: number, toMs: number): Promise<Candle[]> {
+  const g = granularitySec * 1000;
+  const high = toMs > Date.now() - 15 * 60_000;
+  if (c.bars.size === 0 || !Number.isFinite(c.from)) {
+    await coinbaseRange(product, granularitySec, fromMs, toMs, high, c.bars);
+    c.from = fromMs;
+    c.to = toMs;
+  } else {
+    if (fromMs < c.from) {
+      await coinbaseRange(product, granularitySec, fromMs, c.from, false, c.bars);
+      c.from = fromMs;
+    }
+    if (toMs > c.to) {
+      // Re-read the last few bars too: the newest one was still forming last time.
+      await coinbaseRange(product, granularitySec, Math.max(c.from, c.to - 3 * g), toMs, high, c.bars);
+      c.to = toMs;
+    }
+  }
+  const out = [...c.bars.values()].filter((b) => b.t >= fromMs && b.t < toMs).sort((a, b) => a.t - b.t);
+  if (c.bars.size > CB_MAX_BARS) {
+    const keys = [...c.bars.keys()].sort((a, b) => a - b);
+    for (const k of keys.slice(0, c.bars.size - CB_MAX_BARS)) c.bars.delete(k);
+    c.from = keys[keys.length - CB_MAX_BARS] ?? c.to;
+  }
+  return out;
+}
+
+/** Coinbase granularities allowed: 60, 300, 900, 3600, 21600, 86400 seconds. Max 300 candles per request. */
+export async function coinbaseCandles(product: string, granularitySec: number, fromMs: number, toMs: number): Promise<Candle[]> {
+  const key = `${product}|${granularitySec}`;
+  let c = cbCache.get(key);
+  if (!c) {
+    c = { from: Infinity, to: -Infinity, bars: new Map(), lock: Promise.resolve() };
+    cbCache.set(key, c);
+  }
+  const entry = c;
+  const run = entry.lock.then(() => cbFill(entry, product, granularitySec, fromMs, toMs));
+  entry.lock = run.catch(() => undefined);
+  return run;
+}
+
+/** For tests: forget cached candles and queue timing. */
+export function resetCoinbaseCache(): void {
+  cbCache.clear();
+  cbNext = 0;
 }
 
 // ---------- Stocks (Yahoo Finance chart) ----------

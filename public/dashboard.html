@@ -944,7 +944,7 @@ function moversHtml(m) {
 }
 function alpacaHtml(al) {
   const how = `<p class="muted">Paper money only. Every simulator trade (crypto, and stocks from 9:30 AM to 4 PM New York; not shorts or options) is copied to your free Alpaca practice account, so real fills and real fees can be compared with the simulator. The bot only talks to Alpaca's practice address and refuses any key or account that is not a practice one.</p>`;
-  if (!al || !al.connected) return `<h2>Alpaca practice account</h2>${how}<div class="empty">${esc(al?.note || "Not connected yet. Add the two practice keys in Netlify (steps in the chat), then redeploy.")}</div>${al && al.errors.length ? `<div class="muted">Last error: ${esc(al.errors[al.errors.length-1].message)}</div>` : ""}`;
+  if (!al || !al.connected) return `<h2>Alpaca practice account</h2>${how}<div class="empty">${esc(al?.note || "Not connected yet. Add your two practice keys (steps in the chat), then restart the bot.")}</div>${al && al.errors.length ? `<div class="muted">Last error: ${esc(al.errors[al.errors.length-1].message)}</div>` : ""}`;
   const a = al.account;
   const gap = al.slippage.avgPct == null ? "no fills yet" : `${al.slippage.avgPct}% average over ${al.slippage.n} fills (positive means Alpaca filled worse than the simulator)`;
   return `<h2>Alpaca practice account</h2>${how}

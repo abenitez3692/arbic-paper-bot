@@ -17,7 +17,7 @@ On your computer the bot watches crypto prices second by second and checks every
 1. Open https://github.com/abenitez3692/arbic-paper-bot
 2. Click the green **Code** button, then **Download ZIP**.
 3. In your Downloads folder, double-click the ZIP (Windows: right-click it, **Extract All**, **Extract**).
-4. You now have a folder called **arbic-paper-bot-main**. Drag it to your Documents folder.
+4. You now have a folder called **arbic-paper-bot-main**. Drag it to your Home folder (Finder, Go, Home). Avoid Documents or Desktop if iCloud syncs them.
 
 ## Step 3: Start it
 On a Mac:
@@ -45,8 +45,22 @@ When you see **Paper bot running**, it's working. Leave that window open. Lines 
 3. Only your own computer can open this page.
 
 ## Step 5: Keep it awake
-- Mac: System Settings, Battery (or Energy), turn on **Prevent automatic sleeping when the display is off**.
+- Mac: the bot keeps the Mac awake by itself while it runs. Leave the lid open and the charger in (closing the lid always puts a Mac to sleep).
 - Windows: Settings, System, Power, set **Sleep** to **Never** when plugged in.
+
+## Check it from your phone (free, private)
+Uses Tailscale's free personal plan: a private link between your own devices. Nothing is opened to the internet.
+1. On the Mac: install **Tailscale** from the Mac App Store, open it, sign in (Apple or Google), and allow it.
+2. On your iPhone: install **Tailscale** from the App Store, sign in with the same account, and turn it on.
+3. Restart the bot. The window shows a line like **Phone access on (Tailscale): http://100.x.y.z:8080**.
+4. On your phone, with Tailscale on, open that address in Safari and log in with your dashboard password. Add it to your Home Screen if you like.
+The Mac must stay on, awake and online for the phone to see it.
+
+## Updating to a newer version
+Stop the bot (Control + C), then paste this in Terminal and press Enter. It keeps your history and your Alpaca keys:
+```
+cd ~ && curl -L -o bot.zip https://github.com/abenitez3692/arbic-paper-bot/archive/refs/heads/main.zip && unzip -oq bot.zip && rm bot.zip && cd ~/arbic-paper-bot-main && npm install && npm start
+```
 
 ## Starting it again later
 If the computer restarts or you closed the window, repeat Step 3 but paste only:
@@ -59,7 +73,7 @@ It catches up on what it missed in the last 3 days.
 Click the Terminal or black window and press **Control + C**.
 
 ## Optional: Alpaca practice account
-1. In the **arbic-paper-bot-main** folder, double-click **alpaca-keys.txt**.
+1. In the **arbic-paper-bot-main** folder, double-click **alpaca-keys.txt** (the bot creates it the first time it starts).
 2. Paste your Alpaca practice Key ID right after `ALPACA_PAPER_KEY_ID=` and your secret right after `ALPACA_PAPER_SECRET_KEY=`, with no spaces.
 3. Save the file, then stop and start the bot.
 Only practice keys (they start with PK) are accepted, and the bot only talks to Alpaca's practice address.
