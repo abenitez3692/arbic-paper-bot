@@ -273,3 +273,6 @@ export async function cboeChain(symbol: string): Promise<OptionChain> {
   // Cboe's own timestamp is local exchange time without a zone; we record when we read it. Quotes are ~15 minutes delayed.
   return { underlying: symbol, underlyingPrice: price, asOf: Date.now(), quotes };
 }
+
+/** One Coinbase public JSON request through the same paced queue (live requests keep priority). */
+export const coinbaseJSON = (url: string): Promise<unknown> => coinbaseGet(url, false);

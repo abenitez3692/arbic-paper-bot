@@ -264,6 +264,8 @@ export interface BotState {
   activity?: import("./activity.ts").ActivityEvent[];
   /** The agent team's latest reading for the dashboard. */
   agentBoard?: import("./activity.ts").AgentBoard | null;
+  /** Liquidation Hunter: two shadow paper accounts, the cascade fits, the walk-forward test and which version is promoted. */
+  liq?: import("./liqlive.ts").LiqState;
   /** Feed bookkeeping: the last tuning sweep already written to the feed. */
   activitySeen?: { sweepAt: number };
 }

@@ -3,6 +3,7 @@
 // The dashboard password is chosen by the owner on the first visit and stored only as a salted hash.
 // The cookie-signing secret is generated on first use and kept in the bot's private storage.
 import { slippage } from "./alpaca.ts";
+import { liqSummary } from "./liqlive.ts";
 import { createHmac, createHash, timingSafeEqual, randomBytes, scrypt as scryptCb } from "node:crypto";
 import { promisify } from "node:util";
 import { ACCOUNTS } from "./config.ts";
@@ -326,6 +327,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       // Public summary only: no balances.
       alpacaPractice: { connected: state.alpaca?.connected ?? false, note: state.alpaca?.note ?? "No Alpaca practice keys yet.", ordersCopied: state.alpaca?.orders.length ?? 0, fillGap: slippage(state.alpaca) },
       practiceMode: practiceSummary(state, now),
+      liquidationHunter: liqSummary(state),
       stockMovers: state.movers ? { at: state.movers.at, source: state.movers.source, symbols: state.movers.movers.map((m) => m.symbol), notes: state.movers.notes } : null,
     });
   }
@@ -406,6 +408,7 @@ export async function handle(req: Request, ip: string, backend: Backend): Promis
       newcoins: mode === "live" && state.newcoins ? newCoinView(state.newcoins) : null,
       practice: practiceSummary(state, Date.now()),
       alpaca: state.alpaca ? { ...state.alpaca, links: Object.keys(state.alpaca.links).length, slippage: slippage(state.alpaca) } : null,
+      liq: mode === "live" && state.liq ? { ...(liqSummary(state) as object), log: [...state.liq.log].reverse().slice(0, 25), latest: state.liq.latest, trades: Object.values(state.liq.accounts).flatMap((a) => a.trades).sort((x, y) => y.exitTime - x.exitTime).slice(0, 30), positions: Object.values(state.liq.accounts).flatMap((a) => a.positions) } : null,
       requestLog: state.requestLog,
       health: { ...h, uptimeMs: now - h.startedAt, ...backend.runtime(state) },
       rules: RULES,

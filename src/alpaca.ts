@@ -177,7 +177,7 @@ function toMirror(o: AlpacaOrder, base: Omit<MirrorOrder, "id" | "clientId" | "s
  * Sends the simulator's changes in this check to the Alpaca paper account and refreshes earlier orders' fills.
  * Never throws: every problem is written to state.alpaca.errors and the simulator carries on.
  */
-export async function syncAlpaca(state: BotState, before: Snapshot, now: number, env: Env = readEnv): Promise<void> {
+export async function syncAlpaca(state: BotState, before: Snapshot, now: number, env: Env = readEnv, accounts: Record<string, AccountState> = state.live): Promise<void> {
   const st = (state.alpaca ??= emptyAlpaca());
   st.checkedAt = now;
   const keys = alpacaKeys(env);
@@ -226,7 +226,7 @@ export async function syncAlpaca(state: BotState, before: Snapshot, now: number,
   }
 
   // 2. Copy this check's changes.
-  for (const ch of diffPositions(before, state.live)) {
+  for (const ch of diffPositions(before, accounts)) {
     const pos = ch.position;
     const sym = alpacaSymbol(pos);
     const skip = (why: string) => pushCapped(st.skipped, { at: now, account: ch.account, symbol: sym, why }, 50);

@@ -942,6 +942,20 @@ function moversHtml(m) {
     <div class="tablewrap"><table><thead><tr><th>Symbol</th><th>List</th><th class="num">Price</th><th class="num">Change today</th><th class="num">Volume</th></tr></thead><tbody>${
     m.movers.map((x) => `<tr><td><b>${esc(x.symbol)}</b></td><td>${lbl[x.list] ?? ""}</td><td class="num">${x.price != null ? px(x.price) : ""}</td><td class="num ${cls(x.changePct ?? 0)}">${x.changePct != null ? x.changePct.toFixed(2) + "%" : ""}</td><td class="num">${x.volume != null ? x.volume.toLocaleString() : ""}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">No movers found yet.</td></tr>'}</tbody></table></div>`;
 }
+function liqHtml(L) {
+  const how = `<p class="muted">Paper only. Watches forced closes (liquidations) on Kraken Futures' free public feed and the order books of BTC, ETH, SOL, XRP and DOGE. A cascade (one liquidation setting off the next, measured with the post's aftershock math) plus a book leaning up means a buy. Alpaca crypto can't short, so down signals only keep it out. Two $100 shadow accounts run it: the rule as posted, and an improved version. Neither is copied to Alpaca until a test on recorded days it never saw shows it beat fees.</p>`;
+  if (!L) return `<h2>Liquidation Hunter</h2>${how}<div class="empty">Starting. The first readings appear within a minute.</div>`;
+  const wf = L.walkForward;
+  const feed = L.feed ? `${L.feed.ok ? '<span class="pos">Connected</span>' : '<span class="neg">Not connected</span>'} · ${esc(L.feed.note)} · ${L.feed.liquidationsSeen} liquidations seen` : "starting";
+  const coins = Object.entries(L.latest || {}).map(([c, s]) => `<tr><td><b>${esc(c)}</b></td><td class="num">${px(s.mid)}</td><td class="num">${s.ex ? s.ex.toFixed(1) + "x" : '<span class="muted">learning</span>'}</td><td class="num">${s.n2}</td><td class="num ${cls(s.fl2)}">${s.fl2.toFixed(2)}</td><td class="num ${cls(s.mic)}">${s.mic.toFixed(2)}</td><td class="num ${cls(s.imb)}">${s.imb.toFixed(2)}</td><td class="num">${s.spr.toFixed(1)}</td></tr>`).join("");
+  const rows = wf && wf.rows.length ? `<div class="tablewrap"><table><thead><tr><th>Version</th><th class="num">Cascade line</th><th class="num">Earlier days</th><th class="num">Unseen days</th><th class="num">Unseen trades</th><th>Verdict</th></tr></thead><tbody>${wf.rows.map((r) => `<tr><td>${r.variant === "original" ? "As posted" : "Improved"}</td><td class="num">${r.theta}x</td><td class="num ${cls(r.train.netPnl)}">${signed(r.train.netPnl)}</td><td class="num ${cls(r.unseen.netPnl)}">${signed(r.unseen.netPnl)}</td><td class="num">${r.unseen.trades}</td><td>${r.pass ? '<span class="pos">Passed</span>' : '<span class="muted">' + esc(r.why) + "</span>"}</td></tr>`).join("")}</tbody></table></div>` : "";
+  const acc = L.accounts.map((a) => `<div><b>${a.id === "liq-original" ? "As posted" : "Improved"}</b><span>${a.trades} trades · ${signed(a.netPnl)} after fees · ${a.open} open</span></div>`).join("");
+  return `<h2>Liquidation Hunter</h2>${how}
+    <div class="kv"><div><b>Liquidation feed</b><span>${feed}</span></div><div><b>Order books</b><span>${esc(L.book.source || "none")} · ${esc(L.book.note)}</span></div>${acc}<div><b>Copied to Alpaca</b><span>${L.promoted ? (L.promoted === "original" ? "As posted (promoted)" : "Improved (promoted)") : "Nothing yet (shadow only)"}</span></div></div>
+    <p class="muted">${wf ? esc(wf.note) : "First fair test runs once 3 days of readings are recorded."}</p>${rows}
+    ${coins ? `<div class="tablewrap"><table><thead><tr><th>Coin</th><th class="num">Price</th><th class="num">Cascade (vs calm)</th><th class="num">Liqs 2 min</th><th class="num">Squeeze vs flush</th><th class="num">Microprice bps</th><th class="num">Book lean</th><th class="num">Spread bps</th></tr></thead><tbody>${coins}</tbody></table></div>` : ""}
+    ${L.log.length ? `<div class="tablewrap"><table><thead><tr><th>When</th><th>Account</th><th>What happened</th></tr></thead><tbody>${L.log.map((x) => `<tr><td>${when(x.at)}</td><td>${x.account === "liq-original" ? "As posted" : x.account === "liq-improved" ? "Improved" : ""}</td><td>${esc(x.text)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="muted">No trades yet. Most of the time nothing qualifies; that is expected.</div>'}`;
+}
 function alpacaHtml(al) {
   const how = `<p class="muted">Paper money only. Every simulator trade (crypto, and stocks from 9:30 AM to 4 PM New York; not shorts or options) is copied to your free Alpaca practice account, so real fills and real fees can be compared with the simulator. The bot only talks to Alpaca's practice address and refuses any key or account that is not a practice one.</p>`;
   if (!al || !al.connected) return `<h2>Alpaca practice account</h2>${how}<div class="empty">${esc(al?.note || "Not connected yet. Add your two practice keys (steps in the chat), then restart the bot.")}</div>${al && al.errors.length ? `<div class="muted">Last error: ${esc(al.errors[al.errors.length-1].message)}</div>` : ""}`;
@@ -1057,6 +1071,7 @@ function renderView() {
     v.innerHTML = `<div class="filters"><button class="btn ghost" id="run-learn">Run learning now</button><span class="muted">Runs by itself every weekday after 4:30 PM ET. A button press is picked up at the next check. ${data.health.learningRunning ? "Running now…" : ""}</span></div>
       ${teamHtml(data.intel)}
       <div style="margin-top:14px"></div>${alpacaHtml(data.alpaca)}
+      <div style="margin-top:14px"></div>${liqHtml(data.liq)}
       <div style="margin-top:14px"></div>${moversHtml(data.movers)}
       <div style="margin-top:14px"></div>${sweepHtml(data.sweep)}
       <h2 style="margin-top:14px">Change log</h2>

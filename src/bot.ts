@@ -18,7 +18,9 @@ import { snapshot, type StepContext } from "./strategies.ts";
 import { tick, dueJobs, runBacktest, runLearning, recordError, applyWithdraw, applyRequests, shiftConfig } from "./core.ts";
 import { runSweep, sweepDue } from "./sweep.ts";
 import { runRuleTest, ruleTestDue } from "./ruletest.ts";
-import { snapshotPositions, syncAlpaca } from "./alpaca.ts";
+import { snapshotPositions, syncAlpaca, type Snapshot } from "./alpaca.ts";
+import { LiqHunter } from "./liqlive.ts";
+import type { AccountState } from "./types.ts";
 import { yahooQuote } from "./data.ts";
 import { dayKey, inRegularSession, MIN } from "./time.ts";
 import { indexAt } from "./series.ts";
@@ -39,6 +41,9 @@ export class Bot {
   private ticking = false;
   backtestRunning = false;
   learningRunning = false;
+  liq: LiqHunter | null = null;
+  /** One Alpaca practice sync at a time (the regular checks and the Liquidation Hunter both copy trades). */
+  private alpacaChain: Promise<void> = Promise.resolve();
   readonly processStartedAt = Date.now();
 
   private readonly storage: Storage;
@@ -82,12 +87,31 @@ export class Bot {
       );
     }
     this.connectCrypto();
+    // Liquidation Hunter (paper, shadow until a walk-forward test promotes it). LIQ_HUNTER=off turns it off.
+    if (process.env.LIQ_HUNTER !== "off") {
+      this.liq = new LiqHunter(this.state, this.storage, {
+        copy: (before, accounts) => this.copyToAlpaca(before, accounts),
+        changed: () => this.schedule(5000),
+        error: (source, e) => recordError(this.state, source, e),
+      });
+      void this.liq.start().catch((e) => recordError(this.state, "liquidation hunter", e));
+    }
     void this.check();
+  }
+
+  /** Sends changes to the Alpaca practice (paper) account, one sync at a time. */
+  copyToAlpaca(before: Snapshot, accounts?: Record<string, AccountState>): Promise<void> {
+    const run = this.alpacaChain.then(() =>
+      syncAlpaca(this.state, before, Date.now(), undefined, accounts ?? this.state.live).catch((e) => recordError(this.state, "alpaca practice account", e)),
+    );
+    this.alpacaChain = run;
+    return run;
   }
 
   async stop(): Promise<void> {
     for (const t of this.timers) clearTimeout(t);
     this.ws?.close();
+    await this.liq?.stop();
     await saveState(this.storage, this.state);
   }
 
@@ -107,7 +131,7 @@ export class Bot {
       const asked = await applyRequests(this.storage, this.state, now);
       const before = snapshotPositions(this.state.live);
       await tick(this.state, now, (cfg, ctx) => this.lastCtx.set(cfg.id, ctx));
-      await syncAlpaca(this.state, before, Date.now()).catch((e) => recordError(this.state, "alpaca practice account", e));
+      await this.copyToAlpaca(before);
       await saveState(this.storage, this.state);
       await saveCharts(this.storage, collectCharts(this.lastCtx.values(), now)).catch((e) => recordError(this.state, "charts", e));
       await dailyBackup(this.storage, this.state, dayKey(now)).catch((e) => recordError(this.state, "backup", e));
